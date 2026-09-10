@@ -1,0 +1,14 @@
+version: '3.8'
+services:
+  zuko-dev:
+    build: .
+    container_name: zuko_intel_hq
+    volumes:
+      - ../src:/workspace/src
+      - ../missions:/workspace/missions
+      - ../logs:/workspace/logs
+    working_dir: /workspace
+    stdin_open: true
+    tty: true
+    command: ["/bin/bash"]
+    network_mode: host

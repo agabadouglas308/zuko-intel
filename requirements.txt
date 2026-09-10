@@ -1,0 +1,12 @@
+pyhop
+casadi
+numpy
+fastapi
+uvicorn
+python-dotenv
+sqlalchemy
+psycopg2-binary
+alembic  # for migrations
+python-jose  # JWT
+passlib  # hashing
+groq  # for Groq API

@@ -1,0 +1,10 @@
+{
+    "name": "Operation Short",
+    "waypoints": [
+        {"x": 0.0, "y": 0.0, "z": 10.0, "tolerance": 2.0},
+        {"x": 50.0, "y": 0.0, "z": 10.0, "tolerance": 2.0},
+        {"x": 0.0, "y": 0.0, "z": 0.0, "tolerance": 2.0}
+    ],
+    "battery_capacity": 100.0,
+    "max_altitude": 120.0
+}

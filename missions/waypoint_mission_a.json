@@ -1,0 +1,10 @@
+{
+    "name": "Operation Alpha",
+    "waypoints": [
+        {"x": 0.0, "y": 0.0, "z": 15.0, "tolerance": 2.0},
+        {"x": 100.0, "y": 50.0, "z": 15.0, "tolerance": 2.0},
+        {"x": 0.0, "y": 0.0, "z": 0.0, "tolerance": 2.0}
+    ],
+    "battery_capacity": 100.0,
+    "max_altitude": 120.0
+}

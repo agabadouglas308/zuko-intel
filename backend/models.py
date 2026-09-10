@@ -1,0 +1,138 @@
+import uuid
+from sqlalchemy import Column, String, Integer, Float, JSON, DateTime, Enum, Text
+from sqlalchemy.sql import func
+import enum
+
+from backend.database import Base
+
+class MissionStatus(str, enum.Enum):
+    PLANNING = "planning"
+    AWAITING_APPROVAL = "awaiting_approval"
+    APPROVED = "approved"
+    EXECUTING = "executing"
+    PAUSED = "paused"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    ABORTED = "aborted"
+
+class Mission(Base):
+    __tablename__ = "missions"
+
+    id = Column(String(8), primary_key=True, index=True)
+    name = Column(String(255), nullable=False)
+    waypoints = Column(JSON, nullable=False)
+    battery_capacity = Column(Float, nullable=False)
+    max_altitude = Column(Float, nullable=False)
+    status = Column(Enum(MissionStatus), default=MissionStatus.PLANNING)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    error_message = Column(Text, nullable=True)
+    
+class SandboxExecution(Base):
+    __tablename__ = "sandbox_executions"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id = Column(String(255), nullable=False, index=True)
+    tool_name = Column(String(255), nullable=False, index=True)
+    parameters = Column(JSON, nullable=False)          # JSON object
+    result = Column(JSON, nullable=True)               # JSON result
+    status = Column(String(50), nullable=False, default="pending", index=True)
+    error_message = Column(Text, nullable=True)
+    started_at = Column(DateTime(timezone=True), server_default=func.now())
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    execution_time_ms = Column(Integer, nullable=True)    
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    timestamp = Column(DateTime(timezone=True), server_default=func.now())
+    action = Column(String(255), nullable=False)
+    mission_id = Column(String(8), nullable=True)
+    details = Column(JSON, nullable=True)
+    user_id = Column(String(255), nullable=True)
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(String(255), primary_key=True)
+    username = Column(String(255), unique=True, nullable=False)
+    hashed_password = Column(String(255), nullable=False)
+    role = Column(String(50), default="operator")
+    is_active = Column(Integer, default=1)
+
+class Tool(Base):
+    __tablename__ = "tools"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(255), unique=True, nullable=False)
+    description = Column(Text, nullable=False)
+    parameters_schema = Column(JSON, nullable=True)
+    language = Column(String(50), default="python")
+    code_template = Column(Text, nullable=True)
+    is_active = Column(Integer, default=1)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+class ToolPermission(Base):
+    __tablename__ = "tool_permissions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tool_id = Column(Integer, nullable=False, index=True)
+    role = Column(String(50), nullable=False)
+    allowed = Column(Integer, default=1)
+    requires_approval = Column(Integer, default=0)
+
+class ApprovalStatus(str, enum.Enum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    DENIED = "denied"
+    EXPIRED = "expired"
+    
+class ApprovalRequest(Base):
+    __tablename__ = "approval_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    request_id = Column(String(36), unique=True, nullable=False, default=lambda: str(uuid.uuid4()))
+    requester_id = Column(String(255), nullable=False, index=True)
+    approver_id = Column(String(255), nullable=True)
+    action_type = Column(String(50), nullable=False)  # "tool_execution", "mission_launch", "sandbox_exec"
+    action_details = Column(JSON, nullable=False)
+    status = Column(Enum(ApprovalStatus), default=ApprovalStatus.PENDING)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+    reason = Column(Text, nullable=True)  # Reason for denial or notes
+
+
+class Vehicle(Base):
+    __tablename__ = "vehicles"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    name = Column(String(255), unique=True, nullable=False)
+    model = Column(String(100), default="sim_quadcopter")
+    status = Column(String(50), default="idle", index=True)
+    home_x = Column(Float, default=0.0)
+    home_y = Column(Float, default=0.0)
+    home_z = Column(Float, default=0.0)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class VehicleTelemetry(Base):
+    __tablename__ = "vehicle_telemetry"
+
+    id = Column(Integer, primary_key=True, index=True)
+    vehicle_id = Column(String(36), nullable=False, index=True)
+    timestamp = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    pos_x = Column(Float)
+    pos_y = Column(Float)
+    pos_z = Column(Float)
+    vel_x = Column(Float)
+    vel_y = Column(Float)
+    vel_z = Column(Float)
+    heading = Column(Float)
+    battery = Column(Float)
+    status = Column(String(50))
+    gps_ok = Column(Integer, default=1)
+    motor_ok = Column(Integer, default=1)

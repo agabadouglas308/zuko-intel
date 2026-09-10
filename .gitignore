@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Virtual environments
+venv/
+venv312/
+.venv/
+env/
+
+# Environment / secrets
+.env
+.env.local
+*.env
+
+# Logs and audit
+logs/
+*.log
+
+# Sandbox outputs
+sandbox_outputs/
+
+# Docker volumes / data
+postgres_data/
+*.pid
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+build/
+dist/
+*.so
+
+# Temporary files
+/tmp/
+*.tmp

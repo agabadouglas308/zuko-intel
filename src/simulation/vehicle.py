@@ -1,0 +1,202 @@
+import time
+import math
+from typing import Optional, Dict, Any, List
+
+
+class VehicleSimulator:
+    """
+    Lightweight kinematic quadcopter simulator.
+    No physics engine - just linear interpolation and simple battery model.
+    """
+
+    def __init__(self, vehicle_id: str, home: tuple = (0.0, 0.0, 0.0)):
+        self.vehicle_id = vehicle_id
+        self.home = list(home)
+
+        # State
+        self.position = list(home)
+        self.velocity = [0.0, 0.0, 0.0]
+        self.heading = 0.0          # degrees, 0 = North
+        self.battery = 100.0        # percent
+        self.status = "idle"        # idle, takeoff, flying, hovering, landing, landed, failed
+        self.target = None
+        self.last_tick = time.time()
+
+        # Health flags
+        self.gps_ok = True
+        self.motor_ok = True
+
+        # Parameters
+        self.max_horiz_speed = 10.0   # m/s
+        self.max_vert_speed = 3.0     # m/s
+        self.arrival_threshold = 0.5  # meters
+
+        # Battery drain rates (percent per second)
+        self.drain_idle = 0.0
+        self.drain_takeoff = 0.15
+        self.drain_flying = 0.05
+        self.drain_hovering = 0.03
+        self.drain_landing = 0.03
+
+    def tick(self, dt: float):
+        if dt <= 0 or dt > 5.0:
+            return
+        self.last_tick = time.time()
+
+        # 1. Battery drain
+        if self.status == "takeoff":
+            self.battery -= self.drain_takeoff * dt
+        elif self.status == "flying":
+            self.battery -= self.drain_flying * dt
+        elif self.status in ("hovering", "landing"):
+            self.battery -= self.drain_hovering * dt
+        else:
+            self.battery -= self.drain_idle * dt
+        self.battery = max(0.0, self.battery)
+
+        # 2. Battery depletion failsafe
+        if self.battery <= 0 and self.status not in ("idle", "landed", "failed"):
+            self.status = "failed"
+            self.velocity = [0.0, 0.0, 0.0]
+            return
+
+        # 3. Motor failure: fall
+        if not self.motor_ok:
+            self.status = "failed"
+            self.velocity = [0.0, 0.0, -5.0]
+            self.position[2] = max(0.0, self.position[2] + self.velocity[2] * dt)
+            return
+
+        # 4. Move toward target
+        if self.target is not None and self.status in ("takeoff", "flying", "landing"):
+            dx = self.target[0] - self.position[0]
+            dy = self.target[1] - self.position[1]
+            dz = self.target[2] - self.position[2]
+            dist_h = math.sqrt(dx * dx + dy * dy)
+            dist_v = abs(dz)
+
+            # Horizontal movement
+            if dist_h > self.arrival_threshold:
+                step_h = min(self.max_horiz_speed * dt, dist_h)
+                self.position[0] += (dx / dist_h) * step_h
+                self.position[1] += (dy / dist_h) * step_h
+                self.heading = math.degrees(math.atan2(dy, dx)) % 360
+                self.velocity[0] = (dx / dist_h) * self.max_horiz_speed
+                self.velocity[1] = (dy / dist_h) * self.max_horiz_speed
+            else:
+                self.position[0] = self.target[0]
+                self.position[1] = self.target[1]
+                self.velocity[0] = 0.0
+                self.velocity[1] = 0.0
+
+            # Vertical movement
+            if dist_v > self.arrival_threshold:
+                step_v = min(self.max_vert_speed * dt, dist_v)
+                sign = 1.0 if dz > 0 else -1.0
+                self.position[2] += sign * step_v
+                self.velocity[2] = sign * self.max_vert_speed
+            else:
+                self.position[2] = self.target[2]
+                self.velocity[2] = 0.0
+
+            # Arrival check
+            arrived = (
+                abs(self.position[0] - self.target[0]) < self.arrival_threshold
+                and abs(self.position[1] - self.target[1]) < self.arrival_threshold
+                and abs(self.position[2] - self.target[2]) < self.arrival_threshold
+            )
+            if arrived:
+                if self.status in ("takeoff", "flying"):
+                    self.status = "hovering"
+                elif self.status == "landing":
+                    self.status = "landed"
+                    self.velocity = [0.0, 0.0, 0.0]
+
+        elif self.status == "hovering":
+            self.velocity = [0.0, 0.0, 0.0]
+
+    def command(self, cmd: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        params = params or {}
+
+        if self.status == "failed":
+            return {"ok": False, "error": "Vehicle has failed. Reset required."}
+
+        if cmd == "takeoff":
+            alt = float(params.get("altitude", 10.0))
+            self.target = [self.home[0], self.home[1], alt]
+            self.status = "takeoff"
+            return {"ok": True, "status": self.status, "target": self.target}
+
+        if cmd == "navigate":
+            x = float(params.get("x", 0.0))
+            y = float(params.get("y", 0.0))
+            z = float(params.get("z", 10.0))
+            self.target = [x, y, z]
+            self.status = "flying"
+            return {"ok": True, "status": self.status, "target": self.target}
+
+        if cmd == "hover":
+            self.target = list(self.position)
+            self.status = "hovering"
+            return {"ok": True, "status": self.status}
+
+        if cmd == "land":
+            self.target = [self.position[0], self.position[1], 0.0]
+            self.status = "landing"
+            return {"ok": True, "status": self.status, "target": self.target}
+
+        if cmd == "rtl":
+            self.target = [self.home[0], self.home[1], self.position[2]]
+            self.status = "flying"
+            return {"ok": True, "status": self.status, "target": self.target,
+                    "note": "RTL: navigate to home. Issue 'land' after arrival."}
+
+        if cmd == "abort":
+            self.target = [self.position[0], self.position[1], 0.0]
+            self.status = "landing"
+            return {"ok": True, "status": self.status}
+
+        if cmd == "reset":
+            self.position = list(self.home)
+            self.velocity = [0.0, 0.0, 0.0]
+            self.heading = 0.0
+            self.battery = 100.0
+            self.status = "idle"
+            self.target = None
+            self.gps_ok = True
+            self.motor_ok = True
+            return {"ok": True, "status": self.status}
+
+        return {"ok": False, "error": f"Unknown command: {cmd}"}
+
+    def set_failure(self, mode: str, enable: bool = True) -> Dict[str, Any]:
+        if mode == "gps_loss":
+            self.gps_ok = not enable
+        elif mode == "motor_failure":
+            self.motor_ok = not enable
+        else:
+            return {"ok": False, "error": f"Unknown failure mode: {mode}"}
+        return {"ok": True, "gps_ok": self.gps_ok, "motor_ok": self.motor_ok}
+
+    def telemetry(self) -> Dict[str, Any]:
+        return {
+            "vehicle_id": self.vehicle_id,
+            "timestamp": time.time(),
+            "position": {
+                "x": round(self.position[0], 3),
+                "y": round(self.position[1], 3),
+                "z": round(self.position[2], 3),
+            },
+            "velocity": {
+                "x": round(self.velocity[0], 3),
+                "y": round(self.velocity[1], 3),
+                "z": round(self.velocity[2], 3),
+            },
+            "heading": round(self.heading, 2),
+            "battery": round(self.battery, 2),
+            "status": self.status,
+            "target": self.target,
+            "gps_ok": self.gps_ok,
+            "motor_ok": self.motor_ok,
+            "home": self.home,
+        }
