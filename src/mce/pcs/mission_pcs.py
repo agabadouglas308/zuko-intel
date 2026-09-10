@@ -1,0 +1,219 @@
+"""
+Mission-level Predictive Constraint Solver.
+
+Validates a mission plan against:
+  - Static constraints (geofence, max altitude, battery reserve)
+  - Dynamic constraints (current battery, current position, vehicle health)
+  - Estimated energy for the full task graph
+
+Runs pre-flight (before approval) and in-flight (every tick).
+"""
+
+import math
+from typing import Dict, Any, List, Optional
+
+
+class MissionPCS:
+    # Conservative energy model: Wh per meter of horizontal travel,
+    # and Wh per meter of vertical climb. Tuned for a light quadcopter.
+    WH_PER_METER_HORIZ = 0.05
+    WH_PER_METER_CLIMB = 0.12
+    HOVER_WH_PER_SEC = 0.02
+
+    def __init__(self):
+        pass
+
+    # ------------------------------------------------------------------
+    # Pre-flight validation
+    # ------------------------------------------------------------------
+    def validate_plan(
+        self,
+        plan: List[Dict[str, Any]],
+        constraints: Dict[str, Any],
+        vehicle_telemetry: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """
+        Validate a full task plan before execution.
+
+        Returns:
+            {
+              "valid": bool,
+              "violations": [str, ...],
+              "warnings": [str, ...],
+              "estimated_energy_wh": float,
+              "battery_margin_pct": float,
+            }
+        """
+        violations: List[str] = []
+        warnings: List[str] = []
+
+        max_alt = float(constraints.get("max_altitude", 120.0))
+        geofence = constraints.get("geofence")  # {"min_x":..,"max_x":..,"min_y":..,"max_y":..}
+        min_battery_pct = float(constraints.get("min_battery_reserve_pct", 20.0))
+
+        # Current vehicle state
+        battery_pct = float(vehicle_telemetry.get("battery", 100.0))
+        home = vehicle_telemetry.get("home", [0.0, 0.0, 0.0])
+
+        # 1. Static altitude check on every navigate/hover task
+        for task in plan:
+            params = task.get("parameters", {}) or {}
+            z = params.get("z")
+            if z is not None and float(z) > max_alt:
+                violations.append(
+                    f"Task {task['order_index']} ({task['task_type']}) altitude {z} exceeds max {max_alt}"
+                )
+
+            # 2. Geofence check
+            if geofence:
+                x = params.get("x")
+                y = params.get("y")
+                if x is not None and (x < geofence["min_x"] or x > geofence["max_x"]):
+                    violations.append(
+                        f"Task {task['order_index']} x={x} outside geofence "
+                        f"[{geofence['min_x']}, {geofence['max_x']}]"
+                    )
+                if y is not None and (y < geofence["min_y"] or y > geofence["max_y"]):
+                    violations.append(
+                        f"Task {task['order_index']} y={y} outside geofence "
+                        f"[{geofence['min_y']}, {geofence['max_y']}]"
+                    )
+
+        # 3. Energy estimation for the whole plan
+        energy_wh = self._estimate_energy(plan, home)
+        # Convert to battery percent (assume 100 Wh total capacity for now)
+        capacity_wh = float(constraints.get("battery_capacity_wh", 100.0))
+        energy_pct = (energy_wh / capacity_wh) * 100.0
+        margin_pct = battery_pct - energy_pct
+
+        if margin_pct < 0:
+            violations.append(
+                f"Insufficient battery: need {energy_pct:.1f}%, have {battery_pct:.1f}%"
+            )
+        elif margin_pct < min_battery_pct:
+            warnings.append(
+                f"Low battery margin: {margin_pct:.1f}% remaining "
+                f"(reserve {min_battery_pct}% required)"
+            )
+
+        # 4. Vehicle health checks
+        if not vehicle_telemetry.get("gps_ok", True):
+            violations.append("Vehicle GPS is not healthy")
+        if not vehicle_telemetry.get("motor_ok", True):
+            violations.append("Vehicle motor system is not healthy")
+
+        return {
+            "valid": len(violations) == 0,
+            "violations": violations,
+            "warnings": warnings,
+            "estimated_energy_wh": round(energy_wh, 2),
+            "battery_margin_pct": round(margin_pct, 2),
+        }
+
+    # ------------------------------------------------------------------
+    # In-flight re-validation
+    # ------------------------------------------------------------------
+    def validate_in_flight(
+        self,
+        remaining_plan: List[Dict[str, Any]],
+        constraints: Dict[str, Any],
+        vehicle_telemetry: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """
+        Re-run validation against the remaining tasks using live telemetry.
+        Called periodically by the MCE while a mission is executing.
+        """
+        max_alt = float(constraints.get("max_altitude", 120.0))
+        geofence = constraints.get("geofence")
+        min_battery_pct = float(constraints.get("min_battery_reserve_pct", 20.0))
+
+        violations: List[str] = []
+        battery_pct = float(vehicle_telemetry.get("battery", 0.0))
+
+        # Recompute energy for tasks that are not yet completed
+        current_pos = vehicle_telemetry.get("position", {"x": 0.0, "y": 0.0, "z": 0.0})
+        pos_tuple = (current_pos["x"], current_pos["y"], current_pos["z"])
+        energy_wh = self._estimate_energy(remaining_plan, pos_tuple)
+
+        capacity_wh = float(constraints.get("battery_capacity_wh", 100.0))
+        energy_pct = (energy_wh / capacity_wh) * 100.0
+        margin_pct = battery_pct - energy_pct
+
+        if margin_pct < 0:
+            violations.append(
+                f"Battery will not cover remaining plan: need {energy_pct:.1f}%, have {battery_pct:.1f}%"
+            )
+        elif margin_pct < min_battery_pct:
+            violations.append(
+                f"Battery margin below reserve: {margin_pct:.1f}% < {min_battery_pct}%"
+            )
+
+        if not vehicle_telemetry.get("gps_ok", True):
+            violations.append("GPS lost in flight")
+
+        if not vehicle_telemetry.get("motor_ok", True):
+            violations.append("Motor failure detected in flight")
+
+        # Geofence check on remaining navigate targets
+        if geofence:
+            for task in remaining_plan:
+                params = task.get("parameters", {}) or {}
+                x = params.get("x"); y = params.get("y")
+                if x is not None and (x < geofence["min_x"] or x > geofence["max_x"]):
+                    violations.append(f"Remaining task x={x} outside geofence")
+                if y is not None and (y < geofence["min_y"] or y > geofence["max_y"]):
+                    violations.append(f"Remaining task y={y} outside geofence")
+
+        # Altitude check on remaining tasks
+        for task in remaining_plan:
+            z = (task.get("parameters") or {}).get("z")
+            if z is not None and float(z) > max_alt:
+                violations.append(f"Remaining task altitude {z} exceeds max {max_alt}")
+
+        return {
+            "valid": len(violations) == 0,
+            "violations": violations,
+            "estimated_remaining_energy_wh": round(energy_wh, 2),
+            "battery_margin_pct": round(margin_pct, 2),
+        }
+
+    # ------------------------------------------------------------------
+    # Energy model
+    # ------------------------------------------------------------------
+    def _estimate_energy(self, plan: List[Dict[str, Any]], start_pos) -> float:
+        """
+        Estimate energy in Wh for a task plan starting from `start_pos`.
+        """
+        x, y, z = float(start_pos[0]), float(start_pos[1]), float(start_pos[2])
+        energy = 0.0
+
+        for task in plan:
+            ttype = task["task_type"]
+            params = task.get("parameters", {}) or {}
+
+            if ttype == "takeoff":
+                target_z = float(params.get("altitude", 10.0))
+                energy += abs(target_z - z) * self.WH_PER_METER_CLIMB
+                z = target_z
+
+            elif ttype == "navigate":
+                tx = float(params.get("x", x))
+                ty = float(params.get("y", y))
+                tz = float(params.get("z", z))
+                horiz = math.sqrt((tx - x) ** 2 + (ty - y) ** 2)
+                vert = abs(tz - z)
+                energy += horiz * self.WH_PER_METER_HORIZ
+                energy += vert * self.WH_PER_METER_CLIMB
+                x, y, z = tx, ty, tz
+
+            elif ttype == "hover":
+                secs = float(params.get("seconds", 5))
+                energy += secs * self.HOVER_WH_PER_SEC
+
+            elif ttype == "land":
+                energy += z * self.WH_PER_METER_CLIMB
+                z = 0.0
+
+            # "inspect" and "wait" reserved for future expansion
+
+        return energy

@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, Integer, Float, JSON, DateTime, Enum, Text
+from sqlalchemy import Column, String, Integer, Float, JSON, DateTime, Enum, Text, Enum as SQLEnum
 from sqlalchemy.sql import func
 import enum
 
@@ -136,3 +136,79 @@ class VehicleTelemetry(Base):
     status = Column(String(50))
     gps_ok = Column(Integer, default=1)
     motor_ok = Column(Integer, default=1)
+
+
+class MissionType(str, enum.Enum):
+    INSPECT = "inspect"
+    PATROL = "patrol"
+    SEARCH = "search"
+    DELIVER = "deliver"
+    CUSTOM = "custom"
+
+
+class MissionState(str, enum.Enum):
+    DRAFT = "draft"
+    PLANNING = "planning"
+    AWAITING_APPROVAL = "awaiting_approval"
+    APPROVED = "approved"
+    EXECUTING = "executing"
+    PAUSED = "paused"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    ABORTED = "aborted"
+
+
+class TaskState(str, enum.Enum):
+    PENDING = "pending"
+    READY = "ready"
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class MissionV2(Base):
+    __tablename__ = "missions_v2"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    name = Column(String(255), nullable=False)
+    mission_type = Column(SQLEnum(MissionType), nullable=False, default=MissionType.CUSTOM)
+    objective = Column(Text, nullable=False)                # natural language
+    state = Column(SQLEnum(MissionState), nullable=False, default=MissionState.DRAFT, index=True)
+    plan = Column(JSON, nullable=True)                      # full task graph as JSON
+    constraints = Column(JSON, nullable=True)               # geofence, battery reserve, max_alt
+    # Vehicle assignment: single now, list-ready for future multi-vehicle
+    assigned_vehicles = Column(JSON, nullable=False, default=list)   # ["vehicle_id"]
+    created_by = Column(String(255), nullable=False)
+    approved_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    error_message = Column(Text, nullable=True)
+
+
+class MissionTaskV2(Base):
+    __tablename__ = "mission_tasks_v2"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    mission_id = Column(String(36), nullable=False, index=True)
+    order_index = Column(Integer, nullable=False)
+    task_type = Column(String(50), nullable=False)          # takeoff, navigate, hover, land, inspect
+    parameters = Column(JSON, nullable=False)               # task-specific args
+    state = Column(SQLEnum(TaskState), nullable=False, default=TaskState.PENDING, index=True)
+    depends_on = Column(JSON, nullable=False, default=list) # list of task ids
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    result = Column(JSON, nullable=True)
+    error_message = Column(Text, nullable=True)
+
+
+class MissionEventV2(Base):
+    __tablename__ = "mission_events_v2"
+
+    id = Column(Integer, primary_key=True, index=True)
+    mission_id = Column(String(36), nullable=False, index=True)
+    timestamp = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    event_type = Column(String(50), nullable=False)         # state_change, task_start, task_end, llm_advice, constraint_violation, etc.
+    actor = Column(String(255), nullable=True)              # user_id, "system", "llm"
+    details = Column(JSON, nullable=True)
