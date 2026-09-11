@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from backend.database import engine, Base
-from backend.routes import health, missions, sandbox, agent, auth, approval, simulation, missions_new
+from backend.routes import health, missions, sandbox, agent, auth, approval, simulation, missions_new, audit
 from backend.config import settings
 
 # Import models so they are registered with Base
@@ -50,6 +50,7 @@ app.include_router(auth.router, tags=["Authentication"])
 app.include_router(approval.router, tags=["Approval"])
 app.include_router(simulation.router, tags=["Simulation"])
 app.include_router(missions_new.router, tags=["Missions-v2"])
+app.include_router(audit.router, tags=["Audit"])
 
 
 @app.get("/")

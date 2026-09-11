@@ -1,9 +1,8 @@
 """
 Mission Control Engine — background executor.
 
-Drives a simulation vehicle through a mission task graph.
-Runs in-process with FastAPI. Single mission per task for now,
-but the loop is written to be extended for concurrent missions.
+Drives one or more simulation vehicles through a mission task graph.
+Runs in-process with FastAPI.
 """
 
 import asyncio
@@ -61,6 +60,25 @@ class MCEService:
         return mission_id in self._running_missions
 
     # ------------------------------------------------------------------
+    # Split plan across vehicles (round-robin by task index)
+    # ------------------------------------------------------------------
+    def _split_plan(self, plan: List[Dict[str, Any]], vehicle_ids: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+        """
+        Returns {vehicle_id: [task_defs...]}.
+        Round-robin distribution. Navigation tasks stay with the same vehicle
+        if possible, but we keep this simple: alternate vehicles task-by-task.
+        """
+        if len(vehicle_ids) == 1:
+            return {vehicle_ids[0]: sorted(plan, key=lambda t: t.get("order_index", 0))}
+
+        buckets: Dict[str, List[Dict[str, Any]]] = {vid: [] for vid in vehicle_ids}
+        ordered = sorted(plan, key=lambda t: t.get("order_index", 0))
+        for i, task in enumerate(ordered):
+            vid = vehicle_ids[i % len(vehicle_ids)]
+            buckets[vid].append(task)
+        return buckets
+
+    # ------------------------------------------------------------------
     # Main mission loop
     # ------------------------------------------------------------------
     async def _run_mission(self, mission_id: str, token: str):
@@ -71,71 +89,57 @@ class MCEService:
                 logger.error("Mission %s not found", mission_id)
                 return
 
+            vehicle_ids = mission.assigned_vehicles or []
+            if not vehicle_ids:
+                self._fail_mission(db, mission, "No vehicles assigned")
+                return
+
             self._log_event(db, mission_id, "mission_start", "system", {
-                "vehicle_ids": mission.assigned_vehicles,
+                "vehicle_ids": vehicle_ids,
+                "multi_vehicle": len(vehicle_ids) > 1,
             })
 
             mission.state = MissionState.EXECUTING
             mission.started_at = datetime.utcnow()
             db.commit()
 
-            vehicle_id = (mission.assigned_vehicles or [None])[0]
-            if not vehicle_id:
-                self._fail_mission(db, mission, "No vehicle assigned")
-                return
-
             plan = mission.plan or []
             constraints = mission.constraints or {}
+            buckets = self._split_plan(plan, vehicle_ids)
 
-            # Sort by order_index and execute sequentially
-            ordered_tasks = sorted(plan, key=lambda t: t.get("order_index", 0))
+            # Launch one coroutine per vehicle, in parallel
+            results = await asyncio.gather(
+                *[
+                    self._run_vehicle_plan(db, mission, vid, buckets[vid], constraints, token)
+                    for vid in vehicle_ids
+                ],
+                return_exceptions=True,
+            )
 
-            for task_def in ordered_tasks:
-                if self._aborted.get(mission_id):
-                    self._log_event(db, mission_id, "mission_aborted", "system", {})
-                    mission.state = MissionState.ABORTED
-                    mission.completed_at = datetime.utcnow()
-                    db.commit()
-                    # Send abort to vehicle
-                    await self._send_vehicle_command(vehicle_id, "abort", {}, token)
-                    return
+            # Evaluate results
+            any_failure = False
+            for vid, result in zip(vehicle_ids, results):
+                if isinstance(result, Exception):
+                    any_failure = True
+                    self._log_event(db, mission_id, "vehicle_error", "system", {
+                        "vehicle_id": vid, "error": str(result)
+                    })
+                elif result is False:
+                    any_failure = True
 
-                while self._paused.get(mission_id):
-                    await asyncio.sleep(1)
-
-                # Create or fetch the MissionTask row
-                task_row = self._ensure_task_row(db, mission_id, task_def)
-                if task_row.state == TaskState.COMPLETED:
-                    continue
-
-                task_row.state = TaskState.RUNNING
-                task_row.started_at = datetime.utcnow()
+            if self._aborted.get(mission_id):
+                mission.state = MissionState.ABORTED
+                mission.completed_at = datetime.utcnow()
                 db.commit()
-                self._log_event(db, mission_id, "task_start", "system", {
-                    "task_type": task_row.task_type,
-                    "order_index": task_row.order_index,
-                    "parameters": task_row.parameters,
-                })
+                self._log_event(db, mission_id, "mission_aborted", "system", {})
+                # Send abort to all vehicles
+                for vid in vehicle_ids:
+                    await self._send_vehicle_command(vid, "abort", {}, token)
+                return
 
-                success = await self._execute_task(
-                    db, mission, task_row, vehicle_id, constraints, token
-                )
-
-                if not success:
-                    # Task failed
-                    task_row.state = TaskState.FAILED
-                    task_row.completed_at = datetime.utcnow()
-                    db.commit()
-                    self._fail_mission(db, mission, f"Task {task_row.order_index} failed")
-                    return
-
-                task_row.state = TaskState.COMPLETED
-                task_row.completed_at = datetime.utcnow()
-                db.commit()
-                self._log_event(db, mission_id, "task_end", "system", {
-                    "task_type": task_row.task_type,
-                    "order_index": task_row.order_index,
-                })
+            if any_failure:
+                self._fail_mission(db, mission, "One or more vehicle sub-plans failed")
+                return
 
             mission.state = MissionState.COMPLETED
             mission.completed_at = datetime.utcnow()
@@ -158,6 +162,63 @@ class MCEService:
             self._aborted.pop(mission_id, None)
 
     # ------------------------------------------------------------------
+    # Per-vehicle sub-plan executor
+    # ------------------------------------------------------------------
+    async def _run_vehicle_plan(
+        self,
+        db: Session,
+        mission: Mission,
+        vehicle_id: str,
+        tasks: List[Dict[str, Any]],
+        constraints: Dict[str, Any],
+        token: str,
+    ) -> bool:
+        if not tasks:
+            return True
+
+        for task_def in tasks:
+            if self._aborted.get(mission.id):
+                return False
+
+            while self._paused.get(mission.id):
+                await asyncio.sleep(1)
+
+            task_row = self._ensure_task_row(db, mission.id, task_def)
+            if task_row.state == TaskState.COMPLETED:
+                continue
+
+            task_row.state = TaskState.RUNNING
+            task_row.started_at = datetime.utcnow()
+            db.commit()
+            self._log_event(db, mission.id, "task_start", "system", {
+                "task_type": task_row.task_type,
+                "order_index": task_row.order_index,
+                "vehicle_id": vehicle_id,
+                "parameters": task_row.parameters,
+            })
+
+            success = await self._execute_task(
+                db, mission, task_row, vehicle_id, constraints, token
+            )
+
+            if not success:
+                task_row.state = TaskState.FAILED
+                task_row.completed_at = datetime.utcnow()
+                db.commit()
+                return False
+
+            task_row.state = TaskState.COMPLETED
+            task_row.completed_at = datetime.utcnow()
+            db.commit()
+            self._log_event(db, mission.id, "task_end", "system", {
+                "task_type": task_row.task_type,
+                "order_index": task_row.order_index,
+                "vehicle_id": vehicle_id,
+            })
+
+        return True
+
+    # ------------------------------------------------------------------
     # Single task executor
     # ------------------------------------------------------------------
     async def _execute_task(
@@ -172,37 +233,29 @@ class MCEService:
         ttype = task_row.task_type
         params = task_row.parameters or {}
 
-        # Map task_type to vehicle command
         if ttype == "takeoff":
-            cmd = "takeoff"
-            cmd_params = {"altitude": params.get("altitude", 10.0)}
+            cmd, cmd_params = "takeoff", {"altitude": params.get("altitude", 10.0)}
         elif ttype == "navigate":
-            cmd = "navigate"
-            cmd_params = {
+            cmd, cmd_params = "navigate", {
                 "x": params.get("x", 0),
                 "y": params.get("y", 0),
                 "z": params.get("z", 10),
             }
         elif ttype == "hover":
-            cmd = "hover"
-            cmd_params = {}
+            cmd, cmd_params = "hover", {}
         elif ttype == "land":
-            cmd = "land"
-            cmd_params = {}
+            cmd, cmd_params = "land", {}
         else:
             logger.warning("Unknown task type: %s", ttype)
             return False
 
-        # Send command
         ok = await self._send_vehicle_command(vehicle_id, cmd, cmd_params, token)
         if not ok:
             return False
 
-        # Wait for completion (poll telemetry)
-        result = await self._wait_for_task_completion(
+        return await self._wait_for_task_completion(
             db, mission, task_row, vehicle_id, constraints, token
         )
-        return result
 
     # ------------------------------------------------------------------
     # Poll telemetry until task appears complete
@@ -216,7 +269,7 @@ class MCEService:
         constraints: Dict[str, Any],
         token: str,
     ) -> bool:
-        max_wait = 120.0   # seconds per task hard cap
+        max_wait = 120.0
         elapsed = 0.0
         poll_interval = 1.0
         pcs_check_interval = 2.0
@@ -233,9 +286,9 @@ class MCEService:
             if telemetry is None:
                 return False
 
-            # Task completion check
             if task_row.task_type == "takeoff":
-                if telemetry["status"] == "hovering" and telemetry["position"]["z"] >= task_row.parameters.get("altitude", 10.0) - 1.0:
+                if telemetry["status"] == "hovering" and \
+                   telemetry["position"]["z"] >= task_row.parameters.get("altitude", 10.0) - 1.0:
                     return True
             elif task_row.task_type == "navigate":
                 tx = task_row.parameters.get("x", 0)
@@ -254,7 +307,6 @@ class MCEService:
                 if telemetry["status"] == "landed" or telemetry["position"]["z"] < 0.5:
                     return True
 
-            # Vehicle failed mid-task
             if telemetry["status"] == "failed":
                 self._log_event(db, mission.id, "vehicle_failure", "system", {
                     "vehicle_id": vehicle_id,
@@ -262,7 +314,6 @@ class MCEService:
                 })
                 return False
 
-            # Periodic PCS re-validation
             if elapsed - last_pcs_check >= pcs_check_interval:
                 last_pcs_check = elapsed
                 remaining = [
@@ -275,23 +326,22 @@ class MCEService:
                 ]
                 pcs_result = self.pcs.validate_in_flight(remaining, constraints, telemetry)
                 if not pcs_result["valid"]:
-                    self._log_event(db, mission.id, "constraint_violation", "system", pcs_result)
-                    # Ask LLM for mitigations
+                    self._log_event(db, mission.id, "constraint_violation", "system",
+                                    {"vehicle_id": vehicle_id, **pcs_result})
                     advice = self.advisor.suggest_mitigations(
                         pcs_result["violations"],
                         {"mission_id": mission.id, "remaining_tasks": len(remaining),
-                         "telemetry": telemetry},
+                         "vehicle_id": vehicle_id, "telemetry": telemetry},
                     )
                     self._log_event(db, mission.id, "llm_advice", "llm", advice)
-                    # Pause the mission
                     mission.state = MissionState.PAUSED
                     db.commit()
                     self._paused[mission.id] = True
                     logger.warning("Mission %s paused due to constraint violation", mission.id)
 
-        # Timed out
         self._log_event(db, mission.id, "task_timeout", "system", {
             "task_order_index": task_row.order_index,
+            "vehicle_id": vehicle_id,
             "elapsed": elapsed,
         })
         return False

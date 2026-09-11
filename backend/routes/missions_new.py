@@ -24,14 +24,37 @@ pcs = MissionPCS()
 advisor = MissionAdvisor()
 
 
+from pydantic import Field, field_validator
+
+
 class MissionCreateRequest(BaseModel):
-    name: str
-    objective: str
-    mission_type: Optional[str] = None       # if None, advisor infers it
+    name: str = Field(..., min_length=1, max_length=120)
+    objective: str = Field(..., min_length=3, max_length=1000)
+    mission_type: Optional[str] = Field(None, pattern="^(inspect|patrol|search|deliver|custom)$")
     parameters: Optional[Dict[str, Any]] = None
-    vehicle_id: Optional[str] = None         # if None, pick first available
+    vehicle_id: Optional[str] = Field(None, max_length=64)     # legacy single-vehicle
+    vehicle_ids: Optional[List[str]] = Field(None)              # multi-vehicle
     constraints: Optional[Dict[str, Any]] = None
-    use_llm: bool = True                     # allow LLM to interpret objective
+    use_llm: bool = True
+
+    @field_validator("name", "objective")
+    @classmethod
+    def strip_and_reject_empty(cls, v: str):
+        s = v.strip()
+        if not s:
+            raise ValueError("must not be empty or whitespace")
+        return s
+
+    @field_validator("parameters", "constraints")
+    @classmethod
+    def check_size(cls, v):
+        if v is None:
+            return v
+        # Reject absurdly large payloads
+        import json as _json
+        if len(_json.dumps(v)) > 20000:
+            raise ValueError("payload too large (max 20KB)")
+        return v
 
 
 class MissionPlanResponse(BaseModel):
@@ -78,19 +101,24 @@ async def create_mission(
     # 2. Plan
     plan = planner.plan(mission_type, req.objective, parameters)
 
-    # 3. Assign vehicle
-    vehicle_id = req.vehicle_id
-    if not vehicle_id:
+    # 3. Assign vehicle(s)
+    vehicle_ids = req.vehicle_ids or ([req.vehicle_id] if req.vehicle_id else None)
+    if not vehicle_ids:
         available = simulation_manager.list_vehicles()
         if not available:
             raise HTTPException(400, "No simulation vehicles available")
-        vehicle_id = available[0]
+        vehicle_ids = [available[0]]
 
-    vehicle = simulation_manager.get_vehicle(vehicle_id)
-    if not vehicle:
-        raise HTTPException(404, f"Vehicle {vehicle_id} not found")
+    # Validate all vehicles exist
+    primary_telemetry = None
+    for vid in vehicle_ids:
+        v = simulation_manager.get_vehicle(vid)
+        if not v:
+            raise HTTPException(404, f"Vehicle {vid} not found")
+        if primary_telemetry is None:
+            primary_telemetry = v.telemetry()
 
-    telemetry = vehicle.telemetry()
+    telemetry = primary_telemetry
 
     # 4. PCS validation
     constraints = req.constraints or {
@@ -110,7 +138,7 @@ async def create_mission(
         state=MissionState.AWAITING_APPROVAL,
         plan=plan,
         constraints=constraints,
-        assigned_vehicles=[vehicle_id],
+        assigned_vehicles=vehicle_ids,
         created_by=current_user.username,
     )
     db.add(mission)
@@ -130,7 +158,7 @@ async def create_mission(
     AuditLogger.log("MISSION_CREATED", {
         "mission_id": mission.id,
         "mission_type": mission_type,
-        "vehicle_id": vehicle_id,
+        "vehicle_ids": vehicle_ids,
         "pcs_valid": pcs_result["valid"],
     })
 
@@ -330,3 +358,93 @@ async def get_mission_events(
         }
         for e in events
     ]
+
+
+# ---------------------------------------------------------------------------
+# WebSocket: live mission event stream
+# ---------------------------------------------------------------------------
+import asyncio as _asyncio
+from fastapi import WebSocket, WebSocketDisconnect, Query
+from jose import JWTError, jwt
+from backend.database import SessionLocal
+from backend.config import settings
+
+
+@router.websocket("/missions/{mission_id}/ws")
+async def mission_events_ws(websocket: WebSocket, mission_id: str, token: str = Query(...)):
+    """Stream mission events live. Connect with ?token=<jwt>."""
+    try:
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        username = payload.get("sub")
+        if not username:
+            await websocket.close(code=1008)
+            return
+    except JWTError:
+        await websocket.close(code=1008)
+        return
+
+    await websocket.accept()
+    db = SessionLocal()
+    try:
+        last_id = 0
+
+        existing = (
+            db.query(MissionEvent)
+            .filter(MissionEvent.mission_id == mission_id)
+            .order_by(MissionEvent.timestamp.asc())
+            .all()
+        )
+        for e in existing:
+            await websocket.send_json({
+                "timestamp": e.timestamp.isoformat() if e.timestamp else None,
+                "event_type": e.event_type,
+                "actor": e.actor,
+                "details": e.details,
+            })
+            last_id = e.id
+
+        while True:
+            await _asyncio.sleep(1.0)
+
+            new_events = (
+                db.query(MissionEvent)
+                .filter(MissionEvent.mission_id == mission_id, MissionEvent.id > last_id)
+                .order_by(MissionEvent.timestamp.asc())
+                .all()
+            )
+            for e in new_events:
+                await websocket.send_json({
+                    "timestamp": e.timestamp.isoformat() if e.timestamp else None,
+                    "event_type": e.event_type,
+                    "actor": e.actor,
+                    "details": e.details,
+                })
+                last_id = e.id
+
+            mission = db.query(Mission).filter(Mission.id == mission_id).first()
+            if mission and mission.state.value in ("completed", "failed", "aborted"):
+                await _asyncio.sleep(0.5)
+                final = (
+                    db.query(MissionEvent)
+                    .filter(MissionEvent.mission_id == mission_id, MissionEvent.id > last_id)
+                    .order_by(MissionEvent.timestamp.asc())
+                    .all()
+                )
+                for e in final:
+                    await websocket.send_json({
+                        "timestamp": e.timestamp.isoformat() if e.timestamp else None,
+                        "event_type": e.event_type,
+                        "actor": e.actor,
+                        "details": e.details,
+                    })
+                break
+
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+    finally:
+        db.close()

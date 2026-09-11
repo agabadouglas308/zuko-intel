@@ -1,5 +1,5 @@
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Request
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
@@ -9,6 +9,7 @@ from pydantic import BaseModel
 import os
 
 from backend.database import get_db
+from backend.services.auth_rate_limiter import login_limiter
 from backend.models import User
 
 router = APIRouter()
@@ -98,12 +99,32 @@ def register(user_data: UserCreate, db: Session = Depends(get_db)):
     return UserOut(username=new_user.username, role=new_user.role, is_active=bool(new_user.is_active))
 
 @router.post("/auth/login", response_model=Token)
-def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login(form_data: OAuth2PasswordRequestForm = Depends(),
+          request: Request = None,
+          db: Session = Depends(get_db)):
+    # Determine client IP
+    client_ip = "unknown"
+    if request is not None:
+        client_ip = request.client.host if request.client else "unknown"
+
+    # Check lockout first
+    locked, remaining = login_limiter.is_locked_out(form_data.username, client_ip)
+    if locked:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Too many failed attempts. Try again in {remaining} seconds.",
+        )
+
     user = get_user(db, form_data.username)
     if not user or not verify_password(form_data.password, user.hashed_password):
+        login_limiter.record_failure(form_data.username, client_ip)
         raise HTTPException(status_code=401, detail="Incorrect username or password")
     if not user.is_active:
         raise HTTPException(status_code=400, detail="Inactive user")
+
+    # Clear any failures on success
+    login_limiter.record_success(form_data.username, client_ip)
+
     access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
         data={"sub": user.username, "role": user.role},
