@@ -45,3 +45,24 @@ dist/
 # Temporary files
 /tmp/
 *.tmp
+
+# Node / Vite frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/.env
+frontend/.env.local
+
+# Vite build cache
+*.local
+.vite/
+
+# Leaflet caches
+frontend/.cache/
+
+# Playwright / test artifacts
+test-results/
+playwright-report/
+
+# OS-level
+.cache/
