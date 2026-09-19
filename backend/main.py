@@ -10,6 +10,7 @@ from backend.config import settings
 # Import models so they are registered with Base
 from backend import models
 from backend.services.simulation_service import simulation_manager
+from backend.services.mavlink_service import mavlink_service
 
 
 @asynccontextmanager
@@ -22,6 +23,7 @@ async def lifespan(app: FastAPI):
         # Shutdown
         simulation_manager.stop()
         task.cancel()
+        await mavlink_service.shutdown()
 
 
 # Create tables

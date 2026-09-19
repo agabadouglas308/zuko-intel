@@ -9,4 +9,4 @@ psycopg2-binary
 alembic  # for migrations
 python-jose  # JWT
 passlib  # hashing
-groq  # for Groq API
+groq  # for Groq APIpymavlink
