@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from typing import Dict, Any, List
 
 from backend.services.simulation_service import simulation_manager
+from backend.services.mavlink_service import mavlink_service
 from backend.routes.auth import get_current_user
 from backend.models import User
 
@@ -37,11 +38,14 @@ async def create_vehicle(
     v = simulation_manager.create_vehicle(
         vehicle_id, home=(req.home_x, req.home_y, req.home_z)
     )
+    # Attach a MAVLink bridge on the next free UDP port
+    bridge = await mavlink_service.attach(v)
     return {
         "vehicle_id": vehicle_id,
         "name": req.name,
         "status": v.status,
         "created_by": current_user.username,
+        "mavlink": bridge.info(),
     }
 
 
@@ -94,9 +98,25 @@ async def inject_failure(
 async def delete_vehicle(
     vehicle_id: str, current_user: User = Depends(get_current_user)
 ):
+    await mavlink_service.detach(vehicle_id)
     if simulation_manager.remove_vehicle(vehicle_id):
         return {"ok": True}
     raise HTTPException(status_code=404, detail="Vehicle not found")
+
+
+@router.get("/sim/vehicles/{vehicle_id}/mavlink")
+async def get_mavlink_info(
+    vehicle_id: str, current_user: User = Depends(get_current_user)
+):
+    info = mavlink_service.get(vehicle_id)
+    if not info:
+        raise HTTPException(status_code=404, detail="No MAVLink bridge for this vehicle")
+    return info.info()
+
+
+@router.get("/sim/mavlink")
+async def list_all_mavlink(current_user: User = Depends(get_current_user)):
+    return {"bridges": mavlink_service.list_info()}
 
 
 @router.websocket("/sim/vehicles/{vehicle_id}/ws")
