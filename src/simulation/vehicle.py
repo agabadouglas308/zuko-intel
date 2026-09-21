@@ -26,6 +26,12 @@ class VehicleSimulator:
         self.gps_ok = True
         self.motor_ok = True
 
+        # Weather (populated externally). Expected keys:
+        #   wind_north_mps, wind_east_mps, temperature_c
+        self.weather = None
+        # Fraction of wind speed that actually translates to positional drift.
+        self.wind_drift_factor = 0.15
+
         # Parameters
         self.max_horiz_speed = 10.0   # m/s
         self.max_vert_speed = 3.0     # m/s
@@ -43,13 +49,21 @@ class VehicleSimulator:
             return
         self.last_tick = time.time()
 
+        # 0. Weather effects
+        cold_factor = 1.0
+        if self.weather is not None:
+            temp_c = self.weather.get("temperature_c", 20.0)
+            # Li-Po capacity loss below 20C: ~1% extra drain per degree C
+            if temp_c < 20.0:
+                cold_factor = 1.0 + min((20.0 - temp_c) * 0.01, 0.8)   # cap at +80%
+
         # 1. Battery drain
         if self.status == "takeoff":
-            self.battery -= self.drain_takeoff * dt
+            self.battery -= self.drain_takeoff * cold_factor * dt
         elif self.status == "flying":
-            self.battery -= self.drain_flying * dt
+            self.battery -= self.drain_flying * cold_factor * dt
         elif self.status in ("hovering", "landing"):
-            self.battery -= self.drain_hovering * dt
+            self.battery -= self.drain_hovering * cold_factor * dt
         else:
             self.battery -= self.drain_idle * dt
         self.battery = max(0.0, self.battery)
@@ -98,6 +112,14 @@ class VehicleSimulator:
             else:
                 self.position[2] = self.target[2]
                 self.velocity[2] = 0.0
+
+            # Wind drift (applies whenever airborne and executing)
+            if self.weather is not None and self.status in ("takeoff", "flying", "hovering"):
+                wn = float(self.weather.get("wind_north_mps", 0.0))
+                we = float(self.weather.get("wind_east_mps", 0.0))
+                # Simulator: x = east, y = north
+                self.position[0] += we * self.wind_drift_factor * dt
+                self.position[1] += wn * self.wind_drift_factor * dt
 
             # Arrival check
             arrived = (

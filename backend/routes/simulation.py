@@ -7,6 +7,7 @@ from typing import Dict, Any, List
 from backend.services.simulation_service import simulation_manager
 from backend.services.mavlink_service import mavlink_service
 from backend.services.geo_service import geo_service
+from backend.services.weather_service import weather_service
 from backend.routes.auth import get_current_user
 from backend.models import User
 
@@ -181,3 +182,12 @@ async def get_sim_config(current_user: User = Depends(get_current_user)):
     return {
         "origin": geo_service.info(),
     }
+
+@router.get("/sim/weather")
+async def get_weather(
+    refresh: bool = False,
+    current_user: User = Depends(get_current_user),
+):
+    """Return current weather at the sim origin. Use ?refresh=true to force a re-fetch."""
+    w = await weather_service.get(force_refresh=refresh)
+    return w

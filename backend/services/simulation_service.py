@@ -4,6 +4,7 @@ import logging
 from typing import Dict, List, Optional
 
 from src.simulation.vehicle import VehicleSimulator
+from backend.services.weather_service import weather_service
 
 logger = logging.getLogger("simulation.service")
 
@@ -38,8 +39,24 @@ class SimulationManager:
         """Background tick loop. Advances every vehicle by dt seconds."""
         self._running = True
         logger.info("Simulation tick loop started (interval=%.2fs)", tick_interval)
+        weather = None
+        last_weather_fetch = 0.0
+
         while self._running:
             now = time.time()
+
+            # Refresh weather at most once every 60 seconds; WeatherService caches for 10 min
+            if now - last_weather_fetch > 60:
+                try:
+                    weather = await weather_service.get()
+                    last_weather_fetch = now
+                except Exception:
+                    logger.exception("Weather refresh failed")
+
+            if weather is not None:
+                for v in list(self.vehicles.values()):
+                    v.weather = weather
+
             for v in list(self.vehicles.values()):
                 dt = now - v.last_tick
                 if dt > 0:

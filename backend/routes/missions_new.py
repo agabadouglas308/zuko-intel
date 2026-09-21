@@ -13,6 +13,7 @@ from backend.models import (
 from backend.routes.auth import get_current_user
 from backend.services.mce_service import mce_service
 from backend.services.simulation_service import simulation_manager
+from backend.services.weather_service import weather_service
 from src.mce.htn.mission_planner import MissionHTNPlanner
 from src.mce.pcs.mission_pcs import MissionPCS
 from src.mce.llm.advisor import MissionAdvisor
@@ -127,6 +128,13 @@ async def create_mission(
         "min_battery_reserve_pct": 20.0,
         "battery_capacity_wh": 100.0,
     }
+
+    # Attach current weather so the PCS can enforce wind/visibility limits
+    try:
+        constraints["weather"] = await weather_service.get()
+    except Exception:
+        pass
+
     pcs_result = pcs.validate_plan(plan, constraints, telemetry)
 
     # 5. Persist mission

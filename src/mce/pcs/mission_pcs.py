@@ -102,6 +102,27 @@ class MissionPCS:
         if not vehicle_telemetry.get("motor_ok", True):
             violations.append("Vehicle motor system is not healthy")
 
+        # 5. Weather constraints (if provided)
+        weather = constraints.get("weather")
+        if weather:
+            wind = float(weather.get("wind_speed_mps", 0.0))
+            vis = float(weather.get("visibility_m", 10000.0))
+            max_wind = float(constraints.get("max_wind_speed_mps", 12.0))
+            min_vis = float(constraints.get("min_visibility_m", 1000.0))
+
+            if wind > max_wind:
+                violations.append(
+                    f"Wind {wind:.1f} m/s exceeds max {max_wind:.1f} m/s"
+                )
+            elif wind > max_wind * 0.75:
+                warnings.append(
+                    f"Wind {wind:.1f} m/s near limit ({max_wind:.1f} m/s)"
+                )
+            if vis < min_vis:
+                violations.append(
+                    f"Visibility {vis:.0f} m below minimum {min_vis:.0f} m"
+                )
+
         return {
             "valid": len(violations) == 0,
             "violations": violations,

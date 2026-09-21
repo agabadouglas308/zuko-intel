@@ -31,12 +31,24 @@ interface SimOrigin {
   alt_msl: number
 }
 
+interface Weather {
+  temperature_c: number
+  humidity_pct: number
+  wind_speed_mps: number
+  wind_direction_deg: number
+  wind_north_mps: number
+  wind_east_mps: number
+  visibility_m: number
+  source: string
+}
+
 const METERS_PER_DEG_LAT = 111320
 
 export default function Vehicles() {
   const [ids, setIds] = useState<string[]>([])
   const [telemetry, setTelemetry] = useState<Record<string, Telemetry>>({})
   const [origin, setOrigin] = useState<SimOrigin | null>(null)
+  const [weather, setWeather] = useState<Weather | null>(null)
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -52,6 +64,15 @@ export default function Vehicles() {
     axios.get('/sim/config')
       .then(r => setOrigin(r.data.origin))
       .catch(() => setError('Could not load simulation origin'))
+
+    const fetchWeather = () => {
+      axios.get('/sim/weather')
+        .then(r => setWeather(r.data))
+        .catch(() => {})
+    }
+    fetchWeather()
+    const wid = setInterval(fetchWeather, 60000)
+    return () => clearInterval(wid)
   }, [])
 
   const fetchIds = async () => {
@@ -213,14 +234,29 @@ export default function Vehicles() {
     <div className="space-y-6">
       <div className="flex items-start justify-between">
         <h1 className="text-3xl font-bold text-emerald-400">Vehicles</h1>
-        {origin && (
-          <div className="text-right text-xs text-slate-500">
-            <div>Origin</div>
-            <div className="font-mono">
-              {origin.lat.toFixed(5)}, {origin.lng.toFixed(5)}
+        <div className="flex gap-6 items-start">
+          {weather && (
+            <div className="text-right text-xs text-slate-500">
+              <div>Weather (live)</div>
+              <div className="font-mono text-slate-300">
+                {weather.temperature_c.toFixed(1)}°C
+                {' · '}
+                {weather.wind_speed_mps.toFixed(1)} m/s @ {weather.wind_direction_deg.toFixed(0)}°
+              </div>
+              <div className="text-slate-500">
+                vis {(weather.visibility_m / 1000).toFixed(1)} km · hum {weather.humidity_pct.toFixed(0)}%
+              </div>
             </div>
-          </div>
-        )}
+          )}
+          {origin && (
+            <div className="text-right text-xs text-slate-500">
+              <div>Origin</div>
+              <div className="font-mono">
+                {origin.lat.toFixed(5)}, {origin.lng.toFixed(5)}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       {error && (
