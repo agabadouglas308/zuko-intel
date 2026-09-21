@@ -129,6 +129,13 @@ ZukoIntel takes a different position:
 - Battery drain model with per-status rates
 - REST + WebSocket APIs
 
+### External World Integration
+- Real geography: WGS-84 origin, dynamic lat/lng/alt telemetry
+- Live weather from Open-Meteo (wind, temperature, visibility)
+- Real airspace: airports (OurAirports), live aircraft (OpenSky), restricted zones
+- Sensor realism: noisy GPS, drifting barometer, biased compass, Sim2Real gap visible
+- MAVLink protocol bridge: QGroundControl / Mission Planner compatible
+
 ### Operator Dashboard
 - Dark-themed React 19 + Tailwind v4 UI
 - Login, dashboard, missions list, mission detail, mission creation
