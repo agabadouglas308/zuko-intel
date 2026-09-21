@@ -123,6 +123,11 @@ class MissionPCS:
                     f"Visibility {vis:.0f} m below minimum {min_vis:.0f} m"
                 )
 
+        # 6. Airspace constraints (airports, restricted zones)
+        airspace = constraints.get("airspace")
+        if airspace:
+            self._check_airspace(plan, airspace, violations)
+
         return {
             "valid": len(violations) == 0,
             "violations": violations,
@@ -197,6 +202,77 @@ class MissionPCS:
             "estimated_remaining_energy_wh": round(energy_wh, 2),
             "battery_margin_pct": round(margin_pct, 2),
         }
+
+    def _check_airspace(self, plan, airspace, violations):
+        """Detect waypoint conflicts with airports and restricted zones."""
+        import math as _m
+
+        # Local NED -> lat/lng (uses ORIGIN lat/lng, NOT the geo service,
+        # because this file lives in src/ and cannot import backend. We compute
+        # directly from constraints["origin"] if provided.)
+        origin = airspace.get("origin")
+        if not origin:
+            return
+        lat0 = float(origin["lat"])
+        lng0 = float(origin["lng"])
+        m_per_deg_lat = 111320.0
+        cos_lat = _m.cos(_m.radians(lat0))
+
+        def local_to_ll(y_north, x_east):
+            return (
+                lat0 + y_north / m_per_deg_lat,
+                lng0 + x_east / (m_per_deg_lat * cos_lat),
+            )
+
+        def haversine_km(lat1, lng1, lat2, lng2):
+            R = 6371.0
+            p1 = _m.radians(lat1); p2 = _m.radians(lat2)
+            dp = _m.radians(lat2 - lat1); dl = _m.radians(lng2 - lng1)
+            a = _m.sin(dp / 2) ** 2 + _m.cos(p1) * _m.cos(p2) * _m.sin(dl / 2) ** 2
+            return 2 * R * _m.asin(_m.sqrt(a))
+
+        def point_in_poly(lat, lng, poly):
+            n = len(poly); inside = False; j = n - 1
+            for i in range(n):
+                yi = poly[i]["lat"]; xi = poly[i]["lng"]
+                yj = poly[j]["lat"]; xj = poly[j]["lng"]
+                if ((yi > lat) != (yj > lat)) and (lng < (xj - xi) * (lat - yi) / (yj - yi + 1e-12) + xi):
+                    inside = not inside
+                j = i
+            return inside
+
+        airports = airspace.get("airports", [])
+        zones = airspace.get("restricted_zones", [])
+        min_airport_km = float(airspace.get("min_airport_distance_km", 2.0))
+
+        for task in plan:
+            if task["task_type"] != "navigate":
+                continue
+            p = task.get("parameters", {}) or {}
+            x = p.get("x"); y = p.get("y"); z = p.get("z", 0)
+            if x is None or y is None:
+                continue
+            lat, lng = local_to_ll(y, x)
+
+            # Airport proximity
+            for ap in airports:
+                d = haversine_km(lat, lng, ap["lat"], ap["lng"])
+                if d < min_airport_km:
+                    violations.append(
+                        f"Task {task['order_index']} is {d:.2f} km from airport "
+                        f"{ap.get('name', ap.get('id', '?'))} (min {min_airport_km} km)"
+                    )
+
+            # Restricted zones
+            for zone in zones:
+                max_alt = float(zone.get("max_altitude_m", 99999))
+                if z > max_alt:
+                    continue
+                if point_in_poly(lat, lng, zone.get("polygon", [])):
+                    violations.append(
+                        f"Task {task['order_index']} is inside restricted zone "
+                        f"'{zone.get('name', 'unnamed')}'"
+                    )
 
     # ------------------------------------------------------------------
     # Energy model

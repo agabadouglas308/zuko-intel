@@ -1,0 +1,15 @@
+{
+  "zones": [
+    {
+      "name": "Example No-Fly Zone",
+      "description": "Demo polygon northeast of origin. Replace with real zones.",
+      "polygon": [
+        {"lat": 51.5200, "lng": -0.1100},
+        {"lat": 51.5200, "lng": -0.1000},
+        {"lat": 51.5150, "lng": -0.1000},
+        {"lat": 51.5150, "lng": -0.1100}
+      ],
+      "max_altitude_m": 500
+    }
+  ]
+}

@@ -8,6 +8,7 @@ from backend.services.simulation_service import simulation_manager
 from backend.services.mavlink_service import mavlink_service
 from backend.services.geo_service import geo_service
 from backend.services.weather_service import weather_service
+from backend.services.airspace_service import airspace_service
 from backend.routes.auth import get_current_user
 from backend.models import User
 
@@ -32,8 +33,24 @@ class FailureRequest(BaseModel):
 
 
 
-def _enrich_telemetry(t: dict) -> dict:
-    """Add global lat/lng/alt_msl coordinates to a telemetry payload."""
+def _enrich_telemetry(t: dict, estimated: dict = None) -> dict:
+    """
+    Augment a telemetry payload with:
+      - true_position: the simulator's ground truth
+      - position: the estimated (sensor-fused) position
+      - global: lat/lng/alt_msl derived from the estimated position
+      - sensor_health: individual sensor status
+    """
+    # Preserve the true position under an explicit key
+    t["true_position"] = dict(t.get("position", {}))
+
+    # Replace position with the estimated one (what a real system would report)
+    if estimated is not None:
+        t["position"] = estimated.get("position", t["position"])
+        t["heading_estimated"] = estimated.get("heading", t.get("heading"))
+        t["sensor_health"] = estimated.get("sensor_health", {})
+
+    # Global coords from the estimated (reported) position
     pos = t.get("position", {})
     g = geo_service.local_to_global(
         north_m=pos.get("y", 0.0),
@@ -41,6 +58,16 @@ def _enrich_telemetry(t: dict) -> dict:
         up_m=pos.get("z", 0.0),
     )
     t["global"] = g
+
+    # Compute the estimation error (true - estimated)
+    tp = t["true_position"]
+    ep = t["position"]
+    t["estimation_error_m"] = round(
+        ((tp.get("x", 0) - ep.get("x", 0)) ** 2 +
+         (tp.get("y", 0) - ep.get("y", 0)) ** 2 +
+         (tp.get("z", 0) - ep.get("z", 0)) ** 2) ** 0.5,
+        3,
+    )
     return t
 
 
@@ -76,7 +103,7 @@ async def get_telemetry(
     v = simulation_manager.get_vehicle(vehicle_id)
     if not v:
         raise HTTPException(status_code=404, detail="Vehicle not found")
-    return _enrich_telemetry(v.telemetry())
+    return _enrich_telemetry(v.telemetry(), estimated=v.estimated_state())
 
 
 @router.post("/sim/vehicles/{vehicle_id}/command")
@@ -103,10 +130,37 @@ async def inject_failure(
     v = simulation_manager.get_vehicle(vehicle_id)
     if not v:
         raise HTTPException(status_code=404, detail="Vehicle not found")
-    result = v.set_failure(req.mode, req.enable)
+
+    # Sensor-specific failure modes go to the SensorSuite
+    sensor_modes = {"gps_loss", "baro_loss", "compass_loss", "baro_drift", "compass_error"}
+    if req.mode in sensor_modes:
+        result = v.set_sensor_failure(req.mode, req.enable)
+    else:
+        result = v.set_failure(req.mode, req.enable)
+
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=result.get("error", "Failure injection failed"))
     return result
+
+
+@router.get("/sim/vehicles/{vehicle_id}/sensors")
+async def get_sensor_readings(
+    vehicle_id: str,
+    current_user: User = Depends(get_current_user),
+):
+    v = simulation_manager.get_vehicle(vehicle_id)
+    if not v:
+        raise HTTPException(status_code=404, detail="Vehicle not found")
+    return {
+        "vehicle_id": vehicle_id,
+        "readings": v.sensor_readings(),
+        "estimated": v.estimated_state(),
+        "true_position": {
+            "x": v.position[0],
+            "y": v.position[1],
+            "z": v.position[2],
+        },
+    }
 
 
 @router.delete("/sim/vehicles/{vehicle_id}")
@@ -144,7 +198,7 @@ async def websocket_telemetry(websocket: WebSocket, vehicle_id: str):
             if not v:
                 await websocket.send_json({"error": "Vehicle not found"})
                 break
-            await websocket.send_json(_enrich_telemetry(v.telemetry()))
+            await websocket.send_json(_enrich_telemetry(v.telemetry(), estimated=v.estimated_state()))
             await asyncio.sleep(0.5)
     except WebSocketDisconnect:
         pass
@@ -191,3 +245,11 @@ async def get_weather(
     """Return current weather at the sim origin. Use ?refresh=true to force a re-fetch."""
     w = await weather_service.get(force_refresh=refresh)
     return w
+
+@router.get("/sim/airspace")
+async def get_airspace(
+    refresh: bool = False,
+    current_user: User = Depends(get_current_user),
+):
+    """Return airports, live aircraft, and restricted zones near the origin."""
+    return await airspace_service.snapshot(force_aircraft=refresh)

@@ -14,6 +14,8 @@ from backend.routes.auth import get_current_user
 from backend.services.mce_service import mce_service
 from backend.services.simulation_service import simulation_manager
 from backend.services.weather_service import weather_service
+from backend.services.airspace_service import airspace_service
+from backend.services.geo_service import geo_service
 from src.mce.htn.mission_planner import MissionHTNPlanner
 from src.mce.pcs.mission_pcs import MissionPCS
 from src.mce.llm.advisor import MissionAdvisor
@@ -132,6 +134,20 @@ async def create_mission(
     # Attach current weather so the PCS can enforce wind/visibility limits
     try:
         constraints["weather"] = await weather_service.get()
+    except Exception:
+        pass
+
+    # Attach airspace (airports + restricted zones; skip live aircraft for latency)
+    try:
+        airports = await airspace_service.get_airports()
+        zones = airspace_service.get_zones()
+        lat0, lng0, _ = geo_service.get()
+        constraints["airspace"] = {
+            "origin": {"lat": lat0, "lng": lng0},
+            "airports": airports,
+            "restricted_zones": zones,
+            "min_airport_distance_km": 2.0,
+        }
     except Exception:
         pass
 

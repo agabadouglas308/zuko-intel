@@ -1,3 +1,4 @@
+from src.simulation.sensors import SensorSuite
 import time
 import math
 from typing import Optional, Dict, Any, List
@@ -32,6 +33,14 @@ class VehicleSimulator:
         # Fraction of wind speed that actually translates to positional drift.
         self.wind_drift_factor = 0.15
 
+        # Sensor suite (noise, drift, failures)
+        import hashlib as _hashlib
+        _seed = int(_hashlib.md5(self.vehicle_id.encode()).hexdigest()[:8], 16)
+        self.sensors = SensorSuite(self.vehicle_id, seed=_seed)
+
+        # Filtered estimate state (persists across ticks)
+        self._prev_estimate = None
+
         # Parameters
         self.max_horiz_speed = 10.0   # m/s
         self.max_vert_speed = 3.0     # m/s
@@ -48,6 +57,9 @@ class VehicleSimulator:
         if dt <= 0 or dt > 5.0:
             return
         self.last_tick = time.time()
+
+        # Advance sensor bias random-walks
+        self.sensors.tick(dt)
 
         # 0. Weather effects
         cold_factor = 1.0
@@ -222,3 +234,68 @@ class VehicleSimulator:
             "motor_ok": self.motor_ok,
             "home": self.home,
         }
+
+    # ------------------------------------------------------------------
+    # Sensor and estimation APIs
+    # ------------------------------------------------------------------
+    def sensor_readings(self):
+        """Return one raw sample from each sensor (may include None if failed)."""
+        return {
+            "gps": self.sensors.read_gps(list(self.position)),
+            "barometer": self.sensors.read_barometer(self.position[2]),
+            "compass": self.sensors.read_compass(self.heading),
+            "health": self.sensors.health(),
+        }
+
+    def estimated_state(self):
+        """
+        Fuse noisy sensor samples into a best-guess state.
+
+        This is a simple low-pass filter — good enough to demonstrate
+        the Sim2Real gap without pulling in a full Kalman implementation.
+        """
+        readings = self.sensor_readings()
+        gps = readings["gps"]
+        baro = readings["barometer"]
+        compass = readings["compass"]
+
+        alpha = 0.4  # weight of new samples
+
+        # Horizontal: blend GPS with previous estimate
+        if gps and self._prev_estimate:
+            ex = alpha * gps["x"] + (1 - alpha) * self._prev_estimate[0]
+            ey = alpha * gps["y"] + (1 - alpha) * self._prev_estimate[1]
+        elif gps:
+            ex, ey = gps["x"], gps["y"]
+        elif self._prev_estimate:
+            ex, ey = self._prev_estimate[0], self._prev_estimate[1]
+        else:
+            ex, ey = self.position[0], self.position[1]
+
+        # Vertical: prefer barometer (more precise than GPS z)
+        if baro:
+            ez = baro["altitude_m"]
+        elif gps:
+            ez = gps["z"]
+        elif self._prev_estimate:
+            ez = self._prev_estimate[2]
+        else:
+            ez = self.position[2]
+
+        # Heading: compass if available
+        eh = compass["heading_deg"] if compass else self.heading
+
+        self._prev_estimate = [ex, ey, ez]
+
+        return {
+            "position": {"x": round(ex, 3), "y": round(ey, 3), "z": round(ez, 3)},
+            "heading": round(eh, 2),
+            "sensor_health": {
+                "gps": gps is not None,
+                "baro": baro is not None,
+                "compass": compass is not None,
+            },
+        }
+
+    def set_sensor_failure(self, mode: str, enable: bool = True):
+        return self.sensors.set_failure(mode, enable)
