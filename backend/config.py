@@ -11,4 +11,9 @@ class Settings:
     APP_NAME: str = os.getenv("APP_NAME", "ZukoIntel")
     DEBUG: bool = os.getenv("DEBUG", "true").lower() == "true"
 
+    # Simulation geographic origin
+    SIM_ORIGIN_LAT: float = float(os.getenv("SIM_ORIGIN_LAT", "51.5074"))
+    SIM_ORIGIN_LNG: float = float(os.getenv("SIM_ORIGIN_LNG", "-0.1278"))
+    SIM_ORIGIN_ALT_MSL: float = float(os.getenv("SIM_ORIGIN_ALT_MSL", "0.0"))
+
 settings = Settings()

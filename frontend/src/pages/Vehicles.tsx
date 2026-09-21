@@ -17,6 +17,7 @@ interface Telemetry {
   vehicle_id: string
   position: { x: number; y: number; z: number }
   velocity: { x: number; y: number; z: number }
+  global?: { lat: number; lng: number; alt_msl: number }
   heading: number
   battery: number
   status: string
@@ -24,19 +25,18 @@ interface Telemetry {
   motor_ok: boolean
 }
 
-const BASE_LAT = 51.5074
-const BASE_LNG = -0.1278
-const METERS_PER_DEG_LAT = 111320
-
-function toLatLng(x: number, y: number): [number, number] {
-  const lat = BASE_LAT + y / METERS_PER_DEG_LAT
-  const lng = BASE_LNG + x / (METERS_PER_DEG_LAT * Math.cos((BASE_LAT * Math.PI) / 180))
-  return [lat, lng]
+interface SimOrigin {
+  lat: number
+  lng: number
+  alt_msl: number
 }
+
+const METERS_PER_DEG_LAT = 111320
 
 export default function Vehicles() {
   const [ids, setIds] = useState<string[]>([])
   const [telemetry, setTelemetry] = useState<Record<string, Telemetry>>({})
+  const [origin, setOrigin] = useState<SimOrigin | null>(null)
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -45,6 +45,14 @@ export default function Vehicles() {
   const mapContainerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
   const markersRef = useRef<Record<string, L.Marker>>({})
+  const circleRef = useRef<L.Circle | null>(null)
+
+  // Load origin first
+  useEffect(() => {
+    axios.get('/sim/config')
+      .then(r => setOrigin(r.data.origin))
+      .catch(() => setError('Could not load simulation origin'))
+  }, [])
 
   const fetchIds = async () => {
     try {
@@ -59,12 +67,13 @@ export default function Vehicles() {
     return () => clearInterval(id)
   }, [])
 
+  // Initialize map when origin is available
   useEffect(() => {
-    if (!mapContainerRef.current || mapRef.current) return
+    if (!origin || !mapContainerRef.current || mapRef.current) return
 
     const map = L.map(mapContainerRef.current, {
-      center: [BASE_LAT, BASE_LNG],
-      zoom: 17,
+      center: [origin.lat, origin.lng],
+      zoom: 15,
     })
 
     L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
@@ -73,14 +82,22 @@ export default function Vehicles() {
       subdomains: 'abcd',
     }).addTo(map)
 
-    L.circle([BASE_LAT, BASE_LNG], {
+    circleRef.current = L.circle([origin.lat, origin.lng], {
       radius: 500,
       color: '#10b981',
       fillOpacity: 0.05,
       weight: 1,
     }).addTo(map)
 
-    L.marker([BASE_LAT, BASE_LNG]).addTo(map).bindPopup('Home / Origin (0,0)')
+    L.marker([origin.lat, origin.lng])
+      .addTo(map)
+      .bindPopup(
+        `<div style="font-size:12px">
+          <b>Home / Origin</b><br/>
+          ${origin.lat.toFixed(5)}, ${origin.lng.toFixed(5)}<br/>
+          alt MSL: ${origin.alt_msl.toFixed(1)} m
+        </div>`
+      )
 
     mapRef.current = map
     setTimeout(() => map.invalidateSize(), 200)
@@ -89,8 +106,9 @@ export default function Vehicles() {
       map.remove()
       mapRef.current = null
     }
-  }, [])
+  }, [origin])
 
+  // Manage one WebSocket per vehicle
   useEffect(() => {
     for (const vid of Object.keys(wsRefs.current)) {
       if (!ids.includes(vid)) {
@@ -122,19 +140,31 @@ export default function Vehicles() {
     }
   }, [])
 
+  // Sync markers with telemetry
   useEffect(() => {
     const map = mapRef.current
-    if (!map) return
+    if (!map || !origin) return
 
     for (const [vid, t] of Object.entries(telemetry)) {
-      const pos = toLatLng(t.position.x, t.position.y)
-      const popup =
-        `<div style="font-size:12px;color:#e2e8f0">
-           <div style="font-family:monospace;color:#10b981">${vid}</div>
-           <div>${t.status}</div>
-           <div>battery: ${t.battery.toFixed(1)}%</div>
-           <div>alt: ${t.position.z.toFixed(1)} m</div>
-         </div>`
+      // Use global coords if the backend gave them, otherwise convert locally
+      let lat: number, lng: number
+      if (t.global) {
+        lat = t.global.lat
+        lng = t.global.lng
+      } else {
+        lat = origin.lat + t.position.y / METERS_PER_DEG_LAT
+        lng = origin.lng + t.position.x / (METERS_PER_DEG_LAT * Math.cos((origin.lat * Math.PI) / 180))
+      }
+      const pos: [number, number] = [lat, lng]
+
+      const popup = `
+        <div style="font-size:12px;color:#e2e8f0">
+          <div style="font-family:monospace;color:#10b981">${vid}</div>
+          <div>${t.status}</div>
+          <div>battery: ${t.battery.toFixed(1)}%</div>
+          <div>alt AGL: ${t.position.z.toFixed(1)} m</div>
+          <div>lat/lng: ${lat.toFixed(5)}, ${lng.toFixed(5)}</div>
+        </div>`
 
       if (markersRef.current[vid]) {
         markersRef.current[vid].setLatLng(pos)
@@ -152,7 +182,7 @@ export default function Vehicles() {
         delete markersRef.current[vid]
       }
     }
-  }, [telemetry])
+  }, [telemetry, origin])
 
   const create = async (e: FormEvent) => {
     e.preventDefault()
@@ -181,7 +211,17 @@ export default function Vehicles() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-3xl font-bold text-emerald-400">Vehicles</h1>
+      <div className="flex items-start justify-between">
+        <h1 className="text-3xl font-bold text-emerald-400">Vehicles</h1>
+        {origin && (
+          <div className="text-right text-xs text-slate-500">
+            <div>Origin</div>
+            <div className="font-mono">
+              {origin.lat.toFixed(5)}, {origin.lng.toFixed(5)}
+            </div>
+          </div>
+        )}
+      </div>
 
       {error && (
         <div className="bg-red-900/40 border border-red-800 text-red-300 px-4 py-2 rounded text-sm">
@@ -241,14 +281,22 @@ export default function Vehicles() {
                 {t && (
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     <div>
-                      <div className="text-slate-500">Pos (x,y,z)</div>
+                      <div className="text-slate-500">Local (x,y,z)</div>
                       <div className="font-mono text-slate-300">
                         {t.position.x.toFixed(1)}, {t.position.y.toFixed(1)}, {t.position.z.toFixed(1)}
                       </div>
                     </div>
                     <div>
-                      <div className="text-slate-500">Heading</div>
-                      <div className="font-mono text-slate-300">{t.heading.toFixed(0)}°</div>
+                      <div className="text-slate-500">Global</div>
+                      <div className="font-mono text-slate-300 text-[10px] leading-tight">
+                        {t.global ? (
+                          <>
+                            {t.global.lat.toFixed(5)}<br/>{t.global.lng.toFixed(5)}
+                          </>
+                        ) : (
+                          <span className="text-slate-500">-</span>
+                        )}
+                      </div>
                     </div>
                     <div>
                       <div className="text-slate-500">Battery</div>
