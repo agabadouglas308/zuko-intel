@@ -128,6 +128,27 @@ class MissionPCS:
         if airspace:
             self._check_airspace(plan, airspace, violations)
 
+        # 7. Daylight constraint for vision-dependent missions
+        solar = constraints.get("solar")
+        mission_type = constraints.get("mission_type", "custom")
+        require_daylight = constraints.get("require_daylight", None)
+
+        # Default: inspect missions require daylight; others don't.
+        if require_daylight is None:
+            require_daylight = (mission_type == "inspect")
+
+        if require_daylight and solar:
+            if not solar.get("is_daylight", True):
+                violations.append(
+                    f"Mission requires daylight but sun elevation is "
+                    f"{solar.get('sun_elevation_deg', 0):.1f}°"
+                )
+            elif solar.get("irradiance_wm2", 1000) < 150:
+                warnings.append(
+                    f"Low light ({solar.get('irradiance_wm2'):.0f} W/m²) — "
+                    "inspection quality may be reduced"
+                )
+
         return {
             "valid": len(violations) == 0,
             "violations": violations,

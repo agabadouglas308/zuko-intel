@@ -10,3 +10,4 @@ alembic  # for migrations
 python-jose  # JWT
 passlib  # hashing
 groq  # for Groq APIpymavlink
+astral

@@ -9,6 +9,7 @@ from backend.services.mavlink_service import mavlink_service
 from backend.services.geo_service import geo_service
 from backend.services.weather_service import weather_service
 from backend.services.airspace_service import airspace_service
+from backend.services.solar_service import solar_service
 from backend.routes.auth import get_current_user
 from backend.models import User
 
@@ -253,3 +254,11 @@ async def get_airspace(
 ):
     """Return airports, live aircraft, and restricted zones near the origin."""
     return await airspace_service.snapshot(force_aircraft=refresh)
+
+@router.get("/sim/solar")
+async def get_solar(
+    refresh: bool = False,
+    current_user: User = Depends(get_current_user),
+):
+    """Return current sun state at the sim origin."""
+    return solar_service.get(force=refresh)

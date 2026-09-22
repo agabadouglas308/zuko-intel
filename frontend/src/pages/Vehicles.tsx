@@ -69,6 +69,15 @@ interface RestrictedZone {
   max_altitude_m: number
 }
 
+interface Solar {
+  is_daylight: boolean
+  sun_elevation_deg: number
+  sunrise: string | null
+  sunset: string | null
+  day_length_hours: number | null
+  irradiance_wm2: number
+}
+
 const METERS_PER_DEG_LAT = 111320
 
 function localToLatLng(origin: SimOrigin, x_east: number, y_north: number): [number, number] {
@@ -85,6 +94,7 @@ export default function Vehicles() {
   const [airports, setAirports] = useState<Airport[]>([])
   const [aircraft, setAircraft] = useState<Aircraft[]>([])
   const [zones, setZones] = useState<RestrictedZone[]>([])
+  const [solar, setSolar] = useState<Solar | null>(null)
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -110,10 +120,13 @@ export default function Vehicles() {
       setZones(r.data.restricted_zones || [])
     }).catch(() => {})
 
-    fetchWeather(); fetchAirspace()
+    const fetchSolar = () => axios.get('/sim/solar').then(r => setSolar(r.data)).catch(() => {})
+
+    fetchWeather(); fetchAirspace(); fetchSolar()
     const wid = setInterval(fetchWeather, 60000)
     const aid = setInterval(fetchAirspace, 120000)
-    return () => { clearInterval(wid); clearInterval(aid) }
+    const sid = setInterval(fetchSolar, 300000)
+    return () => { clearInterval(wid); clearInterval(aid); clearInterval(sid) }
   }, [])
 
   const fetchIds = async () => {
@@ -317,6 +330,18 @@ export default function Vehicles() {
                 {weather.temperature_c.toFixed(1)}°C · {weather.wind_speed_mps.toFixed(1)} m/s @ {weather.wind_direction_deg.toFixed(0)}°
               </div>
               <div>vis {(weather.visibility_m / 1000).toFixed(1)} km · hum {weather.humidity_pct.toFixed(0)}%</div>
+            </div>
+          )}
+          {solar && (
+            <div>
+              <div>Sun (live)</div>
+              <div className="font-mono text-slate-300">
+                {solar.is_daylight ? '☀' : '☾'} {solar.sun_elevation_deg.toFixed(1)}°
+              </div>
+              <div>
+                {solar.irradiance_wm2.toFixed(0)} W/m²
+                {solar.day_length_hours ? ` · ${solar.day_length_hours.toFixed(1)} h` : ''}
+              </div>
             </div>
           )}
           <div>

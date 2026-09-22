@@ -15,6 +15,7 @@ from backend.services.mce_service import mce_service
 from backend.services.simulation_service import simulation_manager
 from backend.services.weather_service import weather_service
 from backend.services.airspace_service import airspace_service
+from backend.services.solar_service import solar_service
 from backend.services.geo_service import geo_service
 from src.mce.htn.mission_planner import MissionHTNPlanner
 from src.mce.pcs.mission_pcs import MissionPCS
@@ -136,6 +137,15 @@ async def create_mission(
         constraints["weather"] = await weather_service.get()
     except Exception:
         pass
+
+    # Attach solar state (for daylight constraints on inspect missions)
+    try:
+        constraints["solar"] = solar_service.get()
+    except Exception:
+        pass
+
+    # Attach the mission type so the PCS can decide if daylight is required
+    constraints["mission_type"] = mission_type
 
     # Attach airspace (airports + restricted zones; skip live aircraft for latency)
     try:
