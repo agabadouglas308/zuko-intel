@@ -183,6 +183,8 @@ class MCEService:
             while self._paused.get(mission.id):
                 await asyncio.sleep(1)
 
+            self._touch_heartbeat(db, mission.id)
+
             task_row = self._ensure_task_row(db, mission.id, task_def)
             if task_row.state == TaskState.COMPLETED:
                 continue
@@ -275,12 +277,19 @@ class MCEService:
         pcs_check_interval = 2.0
         last_pcs_check = 0.0
 
+        heartbeat_interval = 30.0  # write heartbeat every 30s while waiting
+        last_heartbeat = 0.0
+
         while elapsed < max_wait:
             await asyncio.sleep(poll_interval)
             elapsed += poll_interval
 
             if self._aborted.get(mission.id):
                 return False
+
+            if elapsed - last_heartbeat > heartbeat_interval:
+                last_heartbeat = elapsed
+                self._touch_heartbeat(db, mission.id)
 
             telemetry = await self._get_telemetry(vehicle_id, token)
             if telemetry is None:
@@ -349,6 +358,18 @@ class MCEService:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def _touch_heartbeat(self, db: Session, mission_id: str):
+        """Update the mission's last_heartbeat timestamp."""
+        from backend.models import MissionV2 as Mission
+        try:
+            m = db.query(Mission).filter(Mission.id == mission_id).first()
+            if m:
+                m.last_heartbeat = datetime.utcnow()
+                db.commit()
+        except Exception:
+            logger.exception("Heartbeat update failed for %s", mission_id)
+
     def _ensure_task_row(self, db: Session, mission_id: str, task_def: Dict[str, Any]) -> MissionTask:
         existing = db.query(MissionTask).filter(
             MissionTask.mission_id == mission_id,

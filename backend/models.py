@@ -206,6 +206,7 @@ class MissionV2(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
+    last_heartbeat = Column(DateTime(timezone=True), nullable=True, index=True)
     error_message = Column(Text, nullable=True)
 
 
