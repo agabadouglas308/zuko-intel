@@ -181,6 +181,8 @@ class MCEService:
                 return False
 
             while self._paused.get(mission.id):
+                if self._aborted.get(mission.id):
+                    return False
                 await asyncio.sleep(1)
 
             self._touch_heartbeat(db, mission.id)
@@ -434,6 +436,60 @@ class MCEService:
         db.commit()
         self._log_event(db, mission.id, "mission_failed", "system", {"reason": reason})
         AuditLogger.log("MISSION_FAILED", {"mission_id": mission.id, "reason": reason})
+
+
+    # ------------------------------------------------------------------
+    # Abort + DB state transition (safe to call whether or not the
+    # mission is currently running)
+    # ------------------------------------------------------------------
+    def abort_and_update_state(self, mission_id: str) -> dict:
+        """Set the abort flag and transition the mission to ABORTED immediately."""
+        self._aborted[mission_id] = True
+        self._paused[mission_id] = False   # unpause so the loop can exit
+
+        from backend.database import SessionLocal
+        from backend.models import (
+            MissionV2 as Mission, MissionEventV2 as MissionEvent,
+            MissionState,
+        )
+
+        db = SessionLocal()
+        result = {"mission_id": mission_id, "previous_state": None, "new_state": None}
+        try:
+            mission = db.query(Mission).filter(Mission.id == mission_id).first()
+            if not mission:
+                result["error"] = "Mission not found"
+                return result
+
+            result["previous_state"] = mission.state.value
+
+            # Only transition missions that are in-flight
+            terminal = (MissionState.COMPLETED, MissionState.FAILED, MissionState.ABORTED)
+            if mission.state in terminal:
+                result["note"] = "Mission already in terminal state"
+                result["new_state"] = mission.state.value
+                return result
+
+            mission.state = MissionState.ABORTED
+            mission.completed_at = datetime.utcnow()
+            mission.error_message = "Aborted by operator"
+
+            db.add(MissionEvent(
+                mission_id=mission.id,
+                event_type="mission_aborted",
+                actor="operator",
+                details={"aborted_by_state": result["previous_state"]},
+            ))
+            db.commit()
+            result["new_state"] = "aborted"
+            AuditLogger.log("MISSION_ABORTED", {"mission_id": mission_id})
+        except Exception as e:
+            logger.exception("Abort failed for %s", mission_id)
+            db.rollback()
+            result["error"] = str(e)
+        finally:
+            db.close()
+        return result
 
 
 # Module-level singleton

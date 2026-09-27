@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -8,6 +9,7 @@ from backend.database import get_db
 from backend.models import (
     MissionV2 as Mission, MissionTaskV2 as MissionTask,
     MissionEventV2 as MissionEvent, MissionState, MissionType,
+    ApprovalRequest, ApprovalStatus,
     User,
 )
 from backend.routes.auth import get_current_user
@@ -16,11 +18,14 @@ from backend.services.simulation_service import simulation_manager
 from backend.services.weather_service import weather_service
 from backend.services.airspace_service import airspace_service
 from backend.services.solar_service import solar_service
+from backend.services.mission_policy_service import mission_policy_service
 from backend.services.geo_service import geo_service
 from src.mce.htn.mission_planner import MissionHTNPlanner
 from src.mce.pcs.mission_pcs import MissionPCS
 from src.mce.llm.advisor import MissionAdvisor
 from src.governance.audit_logger import AuditLogger
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 planner = MissionHTNPlanner()
@@ -163,13 +168,32 @@ async def create_mission(
 
     pcs_result = pcs.validate_plan(plan, constraints, telemetry)
 
-    # 5. Persist mission
+    # 5. Evaluate mission policy (risk + approval requirement)
+    policy_result = mission_policy_service.evaluate(
+        mission_type=mission_type,
+        plan=plan,
+        constraints=constraints,
+        vehicle_telemetry=telemetry,
+    )
+
+    # Decide initial mission state based on policy
+    if policy_result["requires_approval"]:
+        initial_state = MissionState.AWAITING_APPROVAL
+    else:
+        initial_state = MissionState.APPROVED
+        AuditLogger.log("MISSION_AUTO_APPROVED", {
+            "mission_name": req.name,
+            "risk_level": policy_result["risk_level"],
+            "reasons": policy_result["reasons"],
+        })
+
+    # 6. Persist mission
     mission = Mission(
         id=str(uuid.uuid4()),
         name=req.name,
         mission_type=MissionType(mission_type) if mission_type in [m.value for m in MissionType] else MissionType.CUSTOM,
         objective=req.objective,
-        state=MissionState.AWAITING_APPROVAL,
+        state=initial_state,
         plan=plan,
         constraints=constraints,
         assigned_vehicles=vehicle_ids,
@@ -178,6 +202,48 @@ async def create_mission(
     db.add(mission)
     db.commit()
     db.refresh(mission)
+
+    # 7. If approval is required, create the linked ApprovalRequest
+    approval_request_id = None
+    if policy_result["requires_approval"]:
+        approval_request_id = str(uuid.uuid4())
+        approval = ApprovalRequest(
+            request_id=approval_request_id,
+            requester_id=current_user.id,
+            action_type="mission_launch",
+            action_details={
+                "mission_id": mission.id,
+                "mission_name": mission.name,
+                "risk_level": policy_result["risk_level"],
+                "reasons": policy_result["reasons"],
+                "approver_roles": policy_result["approver_roles"],
+            },
+            status=ApprovalStatus.PENDING,
+        )
+        db.add(approval)
+        db.commit()
+
+        # Emit event so the mission timeline shows why it's waiting
+        db.add(MissionEvent(
+            mission_id=mission.id,
+            event_type="approval_requested",
+            actor="system",
+            details={
+                "approval_request_id": approval_request_id,
+                "risk_level": policy_result["risk_level"],
+                "reasons": policy_result["reasons"],
+            },
+        ))
+        db.commit()
+
+    # Also record the policy evaluation as a mission event
+    db.add(MissionEvent(
+        mission_id=mission.id,
+        event_type="policy_evaluated",
+        actor="system",
+        details=policy_result,
+    ))
+    db.commit()
 
     # Store the PCS result as an event
     evt = MissionEvent(
@@ -203,15 +269,17 @@ async def create_mission(
             "violations": pcs_result["violations"],
         })
 
-    return MissionResponse(
-        id=mission.id,
-        name=mission.name,
-        state=mission.state.value,
-        mission_type=mission.mission_type.value,
-        objective=mission.objective,
-        assigned_vehicles=mission.assigned_vehicles,
-        created_at=mission.created_at.isoformat() if mission.created_at else "",
-    )
+    return {
+        "id": mission.id,
+        "name": mission.name,
+        "state": mission.state.value,
+        "mission_type": mission.mission_type.value,
+        "objective": mission.objective,
+        "assigned_vehicles": mission.assigned_vehicles,
+        "created_at": mission.created_at.isoformat() if mission.created_at else "",
+        "policy": policy_result,
+        "approval_request_id": approval_request_id,
+    }
 
 
 @router.get("/missions/{mission_id}/plan")
@@ -232,21 +300,69 @@ async def approve_mission(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    if current_user.role not in ["admin", "approver"]:
-        raise HTTPException(403, "Only admin/approver can approve missions")
-
     mission = db.query(Mission).filter(Mission.id == mission_id).first()
     if not mission:
         raise HTTPException(404, "Mission not found")
     if mission.state != MissionState.AWAITING_APPROVAL:
         raise HTTPException(400, f"Mission is not awaiting approval (state={mission.state.value})")
 
+    # Find the linked ApprovalRequest (if any)
+    approval = (
+        db.query(ApprovalRequest)
+        .filter(
+            ApprovalRequest.action_type == "mission_launch",
+            ApprovalRequest.status == ApprovalStatus.PENDING,
+        )
+        .all()
+    )
+    linked = None
+    for a in approval:
+        if (a.action_details or {}).get("mission_id") == mission_id:
+            linked = a
+            break
+
+    # Enforce role requirements
+    required_roles = ["admin", "approver"]
+    if linked:
+        required_roles = (linked.action_details or {}).get("approver_roles", required_roles)
+    if current_user.role not in required_roles:
+        raise HTTPException(
+            403,
+            f"This mission requires one of these roles: {required_roles}",
+        )
+
+    # Resolve the approval request if present
+    if linked:
+        from datetime import datetime
+        linked.status = ApprovalStatus.APPROVED
+        linked.approver_id = current_user.id
+        linked.resolved_at = datetime.utcnow()
+
+    # Transition the mission
     mission.state = MissionState.APPROVED
     mission.approved_by = current_user.username
     db.commit()
 
-    AuditLogger.log("MISSION_APPROVED", {"mission_id": mission.id, "approved_by": current_user.username})
-    return {"ok": True, "state": mission.state.value}
+    # Emit event
+    db.add(MissionEvent(
+        mission_id=mission.id,
+        event_type="mission_approved",
+        actor=current_user.username,
+        details={"approval_request_id": linked.request_id if linked else None},
+    ))
+    db.commit()
+
+    AuditLogger.log("MISSION_APPROVED", {
+        "mission_id": mission.id,
+        "approved_by": current_user.username,
+        "approval_request_id": linked.request_id if linked else None,
+    })
+
+    return {
+        "ok": True,
+        "state": mission.state.value,
+        "approval_request_id": linked.request_id if linked else None,
+    }
 
 
 @router.post("/missions/{mission_id}/execute")
@@ -321,10 +437,43 @@ async def resume_mission(
 
 @router.post("/missions/{mission_id}/abort")
 async def abort_mission(
-    mission_id: str, current_user: User = Depends(get_current_user)
+    mission_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    mce_service.abort_mission(mission_id)
-    return {"ok": True}
+    mission = db.query(Mission).filter(Mission.id == mission_id).first()
+    if not mission:
+        raise HTTPException(404, "Mission not found")
+
+    terminal = (MissionState.COMPLETED, MissionState.FAILED, MissionState.ABORTED)
+    if mission.state in terminal:
+        raise HTTPException(
+            400, f"Mission is already terminal (state={mission.state.value})"
+        )
+
+    # Update the DB and set the in-memory abort flag
+    result = mce_service.abort_and_update_state(mission_id)
+
+    # Send abort to all vehicles (best-effort, non-blocking)
+    try:
+        for vid in (mission.assigned_vehicles or []):
+            try:
+                v = simulation_manager.get_vehicle(vid)
+                if v:
+                    v.command("abort", {})
+            except Exception:
+                logger.exception("Immediate abort command failed for %s", vid)
+    except Exception:
+        pass
+
+    if "error" in result:
+        raise HTTPException(500, result["error"])
+
+    return {
+        "ok": True,
+        "state": result.get("new_state"),
+        "previous_state": result.get("previous_state"),
+    }
 
 
 @router.get("/missions")
@@ -482,3 +631,59 @@ async def mission_events_ws(websocket: WebSocket, mission_id: str, token: str = 
             pass
     finally:
         db.close()
+
+class DenyBody(BaseModel):
+    reason: str = "Denied by operator"
+
+
+@router.post("/missions/{mission_id}/deny")
+async def deny_mission(
+    mission_id: str,
+    body: DenyBody,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    mission = db.query(Mission).filter(Mission.id == mission_id).first()
+    if not mission:
+        raise HTTPException(404, "Mission not found")
+    if mission.state != MissionState.AWAITING_APPROVAL:
+        raise HTTPException(400, f"Mission is not awaiting approval (state={mission.state.value})")
+
+    # Resolve the linked ApprovalRequest
+    linked = None
+    for a in db.query(ApprovalRequest).filter(
+        ApprovalRequest.action_type == "mission_launch",
+        ApprovalRequest.status == ApprovalStatus.PENDING,
+    ).all():
+        if (a.action_details or {}).get("mission_id") == mission_id:
+            linked = a
+            break
+
+    required_roles = ["admin", "approver"]
+    if linked:
+        required_roles = (linked.action_details or {}).get("approver_roles", required_roles)
+    if current_user.role not in required_roles:
+        raise HTTPException(403, f"Requires one of: {required_roles}")
+
+    from datetime import datetime
+    if linked:
+        linked.status = ApprovalStatus.DENIED
+        linked.approver_id = current_user.id
+        linked.resolved_at = datetime.utcnow()
+        linked.reason = body.reason
+
+    mission.state = MissionState.ABORTED
+    mission.error_message = f"Denied: {body.reason}"
+    db.commit()
+
+    db.add(MissionEvent(
+        mission_id=mission.id,
+        event_type="mission_denied",
+        actor=current_user.username,
+        details={"reason": body.reason},
+    ))
+    db.commit()
+
+    AuditLogger.log("MISSION_DENIED", {"mission_id": mission.id, "reason": body.reason})
+
+    return {"ok": True, "state": mission.state.value}
