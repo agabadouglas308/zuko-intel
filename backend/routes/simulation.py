@@ -79,7 +79,7 @@ async def create_vehicle(
 ):
     vehicle_id = str(uuid.uuid4())[:8]
     v = simulation_manager.create_vehicle(
-        vehicle_id, home=(req.home_x, req.home_y, req.home_z)
+        vehicle_id, home=(req.home_x, req.home_y, req.home_z), name=req.name
     )
     # Attach a MAVLink bridge on the next free UDP port
     bridge = await mavlink_service.attach(v)

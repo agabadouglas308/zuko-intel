@@ -10,8 +10,9 @@ class VehicleSimulator:
     No physics engine - just linear interpolation and simple battery model.
     """
 
-    def __init__(self, vehicle_id: str, home: tuple = (0.0, 0.0, 0.0)):
+    def __init__(self, vehicle_id: str, home: tuple = (0.0, 0.0, 0.0), name: str = None):
         self.vehicle_id = vehicle_id
+        self.name = name or vehicle_id
         self.home = list(home)
 
         # State
@@ -299,3 +300,54 @@ class VehicleSimulator:
 
     def set_sensor_failure(self, mode: str, enable: bool = True):
         return self.sensors.set_failure(mode, enable)
+
+
+    # ------------------------------------------------------------------
+    # Persistence (DB serialization)
+    # ------------------------------------------------------------------
+    def to_db_dict(self):
+        """Serialize current state to a dict matching the Vehicle model."""
+        return {
+            "id": self.vehicle_id,
+            "name": self.name,
+            "status": self.status,
+            "home_x": float(self.home[0]),
+            "home_y": float(self.home[1]),
+            "home_z": float(self.home[2]),
+            "pos_x": float(self.position[0]),
+            "pos_y": float(self.position[1]),
+            "pos_z": float(self.position[2]),
+            "vel_x": float(self.velocity[0]),
+            "vel_y": float(self.velocity[1]),
+            "vel_z": float(self.velocity[2]),
+            "heading": float(self.heading),
+            "battery": float(self.battery),
+            "gps_ok": 1 if self.gps_ok else 0,
+            "motor_ok": 1 if self.motor_ok else 0,
+            "target_x": float(self.target[0]) if self.target else None,
+            "target_y": float(self.target[1]) if self.target else None,
+            "target_z": float(self.target[2]) if self.target else None,
+        }
+
+    @classmethod
+    def from_db_dict(cls, data):
+        """Rehydrate a VehicleSimulator from a DB row dict."""
+        v = cls(
+            data["id"],
+            home=(data.get("home_x", 0.0), data.get("home_y", 0.0), data.get("home_z", 0.0)),
+            name=data.get("name"),
+        )
+        v.position = [float(data.get("pos_x", 0.0)), float(data.get("pos_y", 0.0)), float(data.get("pos_z", 0.0))]
+        v.velocity = [float(data.get("vel_x", 0.0)), float(data.get("vel_y", 0.0)), float(data.get("vel_z", 0.0))]
+        v.heading = float(data.get("heading", 0.0))
+        v.battery = float(data.get("battery", 100.0))
+        v.status = data.get("status", "idle")
+        v.gps_ok = bool(data.get("gps_ok", 1))
+        v.motor_ok = bool(data.get("motor_ok", 1))
+        if data.get("target_x") is not None:
+            v.target = [
+                float(data["target_x"]),
+                float(data["target_y"]),
+                float(data["target_z"]),
+            ]
+        return v

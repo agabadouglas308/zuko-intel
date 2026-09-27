@@ -1,3 +1,4 @@
+from datetime import datetime
 import uuid
 from sqlalchemy import Column, String, Integer, Float, JSON, DateTime, Enum, Text, Enum as SQLEnum
 from sqlalchemy.sql import func
@@ -109,14 +110,35 @@ class ApprovalRequest(Base):
 class Vehicle(Base):
     __tablename__ = "vehicles"
 
-    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    name = Column(String(255), unique=True, nullable=False)
+    id = Column(String(36), primary_key=True)
+    name = Column(String(255), nullable=False, index=True)
     model = Column(String(100), default="sim_quadcopter")
     status = Column(String(50), default="idle", index=True)
+
+    # Home position
     home_x = Column(Float, default=0.0)
     home_y = Column(Float, default=0.0)
     home_z = Column(Float, default=0.0)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    # Live state
+    pos_x = Column(Float, default=0.0)
+    pos_y = Column(Float, default=0.0)
+    pos_z = Column(Float, default=0.0)
+    vel_x = Column(Float, default=0.0)
+    vel_y = Column(Float, default=0.0)
+    vel_z = Column(Float, default=0.0)
+    heading = Column(Float, default=0.0)
+    battery = Column(Float, default=100.0)
+    gps_ok = Column(Integer, default=1)
+    motor_ok = Column(Integer, default=1)
+
+    # Current target (null when idle/hovering)
+    target_x = Column(Float, nullable=True)
+    target_y = Column(Float, nullable=True)
+    target_z = Column(Float, nullable=True)
+
+    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class VehicleTelemetry(Base):

@@ -15,12 +15,19 @@ from backend.services.mavlink_service import mavlink_service
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: launch the simulation tick loop
+    # Startup: rehydrate vehicles from DB before launching the tick loop
+    try:
+        count = simulation_manager.load_from_db()
+        print(f"[startup] Rehydrated {count} vehicles from DB", flush=True)
+    except Exception as e:
+        print(f"[startup] Vehicle rehydration failed: {e}", flush=True)
+
+    # Launch the simulation tick loop
     task = asyncio.create_task(simulation_manager.start_loop(tick_interval=0.1))
     try:
         yield
     finally:
-        # Shutdown
+        # Shutdown — persist final state before stopping
         simulation_manager.stop()
         task.cancel()
         await mavlink_service.shutdown()
