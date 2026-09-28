@@ -84,7 +84,7 @@ class MissionResponse(BaseModel):
     created_at: str
 
 
-@router.post("/missions", response_model=MissionResponse)
+@router.post("/missions")
 async def create_mission(
     req: MissionCreateRequest,
     db: Session = Depends(get_db),
