@@ -1,3 +1,4 @@
+import time
 """
 Mission Control Engine — background executor.
 
@@ -37,6 +38,8 @@ class MCEService:
         self._running_missions: Dict[str, asyncio.Task] = {}
         self._paused: Dict[str, bool] = {}
         self._aborted: Dict[str, bool] = {}
+        # Timestamp of the last position sample per mission (for debrief track)
+        self._last_sample: Dict[str, float] = {}
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -161,6 +164,7 @@ class MCEService:
             self._running_missions.pop(mission_id, None)
             self._paused.pop(mission_id, None)
             self._aborted.pop(mission_id, None)
+            self._last_sample.pop(mission_id, None)
 
     # ------------------------------------------------------------------
     # Per-vehicle sub-plan executor
@@ -383,6 +387,23 @@ class MCEService:
             triggered = await self._check_failsafe(db, mission, vehicle_id, telemetry, token)
             if triggered:
                 return False
+
+            # Position sample for the debrief replay (every ~3 seconds)
+            now_ts = time.time()
+            if now_ts - self._last_sample.get(mission.id, 0.0) >= 3.0:
+                self._last_sample[mission.id] = now_ts
+                pos = telemetry.get("position", {}) or {}
+                g = telemetry.get("global", {}) or {}
+                self._log_event(db, mission.id, "position_sample", "system", {
+                    "vehicle_id": vehicle_id,
+                    "x": pos.get("x"),
+                    "y": pos.get("y"),
+                    "z": pos.get("z"),
+                    "lat": g.get("lat"),
+                    "lng": g.get("lng"),
+                    "battery": telemetry.get("battery"),
+                    "status": telemetry.get("status"),
+                })
 
             if task_row.task_type == "takeoff":
                 if telemetry["status"] == "hovering" and \

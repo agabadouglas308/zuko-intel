@@ -687,3 +687,119 @@ async def deny_mission(
     AuditLogger.log("MISSION_DENIED", {"mission_id": mission.id, "reason": body.reason})
 
     return {"ok": True, "state": mission.state.value}
+
+# ---------------------------------------------------------------------------
+# Mission replay / debrief
+# ---------------------------------------------------------------------------
+@router.get("/missions/{mission_id}/replay")
+async def get_mission_replay(
+    mission_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Return the full event stream, a summary, and an ordered position track
+    for a completed (or in-flight) mission.
+    """
+    mission = db.query(Mission).filter(Mission.id == mission_id).first()
+    if not mission:
+        raise HTTPException(404, "Mission not found")
+
+    events = (
+        db.query(MissionEvent)
+        .filter(MissionEvent.mission_id == mission_id)
+        .order_by(MissionEvent.timestamp.asc())
+        .all()
+    )
+
+    # Extract position samples for the track
+    samples = []
+    for e in events:
+        if e.event_type != "position_sample":
+            continue
+        d = e.details or {}
+        samples.append({
+            "timestamp": e.timestamp.isoformat() if e.timestamp else None,
+            "lat": d.get("lat"),
+            "lng": d.get("lng"),
+            "x": d.get("x"),
+            "y": d.get("y"),
+            "z": d.get("z"),
+            "battery": d.get("battery"),
+            "status": d.get("status"),
+            "vehicle_id": d.get("vehicle_id"),
+        })
+
+    # Summary computations
+    import math
+
+    def haversine(lat1, lng1, lat2, lng2):
+        R = 6371000.0
+        p1, p2 = math.radians(lat1), math.radians(lat2)
+        dp = math.radians(lat2 - lat1)
+        dl = math.radians(lng2 - lng1)
+        a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+        return 2 * R * math.asin(math.sqrt(a))
+
+    distance_m = 0.0
+    prev = None
+    alts = []
+    batteries = []
+    for s in samples:
+        z = s.get("z")
+        b = s.get("battery")
+        if z is not None:
+            alts.append(float(z))
+        if b is not None:
+            batteries.append(float(b))
+        lat, lng = s.get("lat"), s.get("lng")
+        if lat is not None and lng is not None:
+            if prev:
+                distance_m += haversine(prev[0], prev[1], lat, lng)
+            prev = (lat, lng)
+
+    duration_s = 0.0
+    if mission.started_at and mission.completed_at:
+        duration_s = (mission.completed_at - mission.started_at).total_seconds()
+    elif mission.started_at:
+        from datetime import datetime as _dt
+        duration_s = (_dt.utcnow() - mission.started_at.replace(tzinfo=None)).total_seconds()
+
+    tasks_started = sum(1 for e in events if e.event_type == "task_start")
+    tasks_ended = sum(1 for e in events if e.event_type == "task_end")
+
+    return {
+        "mission": {
+            "id": mission.id,
+            "name": mission.name,
+            "state": mission.state.value,
+            "mission_type": mission.mission_type.value,
+            "objective": mission.objective,
+            "assigned_vehicles": mission.assigned_vehicles or [],
+            "created_at": mission.created_at.isoformat() if mission.created_at else None,
+            "started_at": mission.started_at.isoformat() if mission.started_at else None,
+            "completed_at": mission.completed_at.isoformat() if mission.completed_at else None,
+            "error_message": mission.error_message,
+        },
+        "events": [
+            {
+                "timestamp": e.timestamp.isoformat() if e.timestamp else None,
+                "event_type": e.event_type,
+                "actor": e.actor,
+                "details": e.details or {},
+            }
+            for e in events
+        ],
+        "track": samples,
+        "summary": {
+            "duration_s": round(duration_s, 1),
+            "distance_m": round(distance_m, 1),
+            "max_altitude_m": round(max(alts), 1) if alts else None,
+            "min_battery_pct": round(min(batteries), 1) if batteries else None,
+            "sample_count": len(samples),
+            "task_count": tasks_started,
+            "completed_tasks": tasks_ended,
+            "final_state": mission.state.value,
+            "event_count": len(events),
+        },
+    }

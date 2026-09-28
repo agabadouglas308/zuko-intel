@@ -186,6 +186,12 @@ export default function MissionDetail() {
           <span className={`px-3 py-1 rounded text-sm font-medium ${STATE_STYLES[mission.state] || 'bg-slate-700'}`}>
             {mission.state}
           </span>
+          <Link
+            to={`/missions/${mission.id}/debrief`}
+            className="text-xs text-emerald-400 hover:text-emerald-300"
+          >
+            View debrief →
+          </Link>
           <div className="flex items-center gap-1 text-xs">
             <span className={`w-2 h-2 rounded-full ${wsConnected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}`} />
             <span className="text-slate-500">
