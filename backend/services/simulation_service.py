@@ -121,6 +121,7 @@ class SimulationManager:
                         "target_x": row.target_x,
                         "target_y": row.target_y,
                         "target_z": row.target_z,
+                        "capabilities": row.capabilities,
                     }
                     v = VehicleSimulator.from_db_dict(data)
                     # If the vehicle was mid-flight when we shut down,

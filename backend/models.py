@@ -137,6 +137,15 @@ class Vehicle(Base):
     target_y = Column(Float, nullable=True)
     target_z = Column(Float, nullable=True)
 
+    # Fleet capabilities. Structure:
+    #   {
+    #     "mission_types": ["inspect", "patrol"],
+    #     "max_flight_time_s": 1200,
+    #     "max_payload_kg": 0.5,
+    #     "battery_capacity_wh": 100.0
+    #   }
+    capabilities = Column(JSON, nullable=True)
+
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
     updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
 

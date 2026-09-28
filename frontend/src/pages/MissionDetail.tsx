@@ -48,6 +48,7 @@ export default function MissionDetail() {
   const { id } = useParams<{ id: string }>()
   const [mission, setMission] = useState<Mission | null>(null)
   const [events, setEvents] = useState<MissionEvent[]>([])
+  const [allocation, setAllocation] = useState<any>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [wsConnected, setWsConnected] = useState(false)
@@ -256,6 +257,43 @@ export default function MissionDetail() {
         <InfoCard label="Approved by" value={mission.approved_by || '—'} />
         <InfoCard label="Vehicles" value={mission.assigned_vehicles.join(', ')} />
       </div>
+
+      {allocation && Object.keys(allocation.groups || {}).length > 0 && (
+        <div className="bg-slate-800 rounded p-4">
+          <h2 className="text-lg font-medium text-emerald-400 mb-3">Fleet allocation</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {Object.entries(allocation.groups).map(([vid, tasks]: [string, any]) => (
+              <div key={vid} className="bg-slate-900 rounded p-3">
+                <div className="font-mono text-sm text-emerald-400 mb-2">{vid}</div>
+                <div className="space-y-1">
+                  {tasks.map((t: any) => (
+                    <div key={t.task_id} className="flex items-center gap-2 text-xs">
+                      <span className="text-slate-500 w-6">{t.order_index}</span>
+                      <span className="text-slate-300">{t.task_type}</span>
+                      <span className={`ml-auto px-1.5 py-0.5 rounded text-[10px] ${
+                        t.state === 'completed' ? 'bg-emerald-900/50 text-emerald-300' :
+                        t.state === 'running' ? 'bg-cyan-900/50 text-cyan-300' :
+                        t.state === 'failed' ? 'bg-red-900/50 text-red-300' :
+                        'bg-slate-800 text-slate-500'
+                      }`}>{t.state}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+          {allocation.reassignments && allocation.reassignments.length > 0 && (
+            <div className="mt-3 pt-3 border-t border-slate-700">
+              <div className="text-xs text-amber-400 mb-1">Reassignments</div>
+              {allocation.reassignments.map((r: any, i: number) => (
+                <div key={i} className="text-xs text-slate-400 font-mono">
+                  {(r.timestamp || '').slice(11, 19)} — {JSON.stringify(r.details).slice(0, 100)}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-slate-800 rounded p-4">

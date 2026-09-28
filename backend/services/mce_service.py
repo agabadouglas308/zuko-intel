@@ -21,6 +21,7 @@ from backend.models import (
 )
 from src.mce.pcs.mission_pcs import MissionPCS
 from backend.services.failsafe_service import failsafe_service
+from backend.services.allocation_service import allocation_service
 from src.mce.llm.advisor import MissionAdvisor
 from src.governance.audit_logger import AuditLogger
 
@@ -66,20 +67,83 @@ class MCEService:
     # ------------------------------------------------------------------
     # Split plan across vehicles (round-robin by task index)
     # ------------------------------------------------------------------
-    def _split_plan(self, plan: List[Dict[str, Any]], vehicle_ids: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+    def _split_plan(self, plan: List[Dict[str, Any]], vehicle_ids: List[str],
+                    mission_type: str = "custom",
+                    constraints: Dict[str, Any] = None) -> Dict[str, List[Dict[str, Any]]]:
         """
-        Returns {vehicle_id: [task_defs...]}.
-        Round-robin distribution. Navigation tasks stay with the same vehicle
-        if possible, but we keep this simple: alternate vehicles task-by-task.
+        Allocate tasks across the fleet using the AllocationService.
+
+        Each vehicle's bucket gets a synthetic takeoff prepended (if not
+        already present) and a synthetic land appended, so each sub-plan is
+        self-contained.
         """
         if len(vehicle_ids) == 1:
             return {vehicle_ids[0]: sorted(plan, key=lambda t: t.get("order_index", 0))}
 
-        buckets: Dict[str, List[Dict[str, Any]]] = {vid: [] for vid in vehicle_ids}
-        ordered = sorted(plan, key=lambda t: t.get("order_index", 0))
-        for i, task in enumerate(ordered):
-            vid = vehicle_ids[i % len(vehicle_ids)]
-            buckets[vid].append(task)
+        from backend.services.simulation_service import simulation_manager
+
+        # Build vehicle snapshots for the allocator
+        vehicle_snapshots = []
+        for vid in vehicle_ids:
+            v = simulation_manager.get_vehicle(vid)
+            if not v:
+                continue
+            vehicle_snapshots.append({
+                "id": vid,
+                "status": v.status,
+                "battery": v.battery,
+                "position": {
+                    "x": v.position[0], "y": v.position[1], "z": v.position[2],
+                },
+                "capabilities": getattr(v, "capabilities", None) or {},
+            })
+
+        if not vehicle_snapshots:
+            # Fallback to round-robin if no vehicle is available
+            buckets = {vid: [] for vid in vehicle_ids}
+            for i, task in enumerate(sorted(plan, key=lambda t: t.get("order_index", 0))):
+                buckets[vehicle_ids[i % len(vehicle_ids)]].append(task)
+            return buckets
+
+        # Separate takeoff/land tasks — we manage those per vehicle
+        middle_tasks = [
+            t for t in plan if t.get("task_type") not in ("takeoff", "land")
+        ]
+        first_takeoff = next((t for t in plan if t.get("task_type") == "takeoff"), None)
+        cruise_alt = 20.0
+        if first_takeoff:
+            cruise_alt = float(first_takeoff.get("parameters", {}).get("altitude", 20.0))
+
+        result = allocation_service.allocate(
+            plan=middle_tasks,
+            vehicles=vehicle_snapshots,
+            mission_type=mission_type,
+            constraints=constraints or {},
+        )
+
+        buckets: Dict[str, List[Dict[str, Any]]] = {}
+        for vid in vehicle_ids:
+            assigned = result["assignments"].get(vid, [])
+            if not assigned:
+                buckets[vid] = []
+                continue
+            # Prepend takeoff, append land
+            takeoff_task = {
+                "id": f"auto-takeoff-{vid}",
+                "order_index": -1,
+                "task_type": "takeoff",
+                "parameters": {"altitude": cruise_alt},
+                "depends_on": [],
+            }
+            land_task = {
+                "id": f"auto-land-{vid}",
+                "order_index": 9999,
+                "task_type": "land",
+                "parameters": {},
+                "depends_on": [],
+            }
+            buckets[vid] = [takeoff_task] + sorted(assigned, key=lambda t: t.get("order_index", 0)) + [land_task]
+
         return buckets
 
     # ------------------------------------------------------------------
@@ -109,7 +173,14 @@ class MCEService:
 
             plan = mission.plan or []
             constraints = mission.constraints or {}
-            buckets = self._split_plan(plan, vehicle_ids)
+            mission_type = mission.mission_type.value if mission.mission_type else "custom"
+            buckets = self._split_plan(plan, vehicle_ids, mission_type=mission_type, constraints=constraints)
+
+            # Log the allocation decision
+            self._log_event(db, mission_id, "fleet_allocated", "system", {
+                "vehicles": vehicle_ids,
+                "task_counts": {vid: len(tasks) for vid, tasks in buckets.items()},
+            })
 
             # Launch one coroutine per vehicle, in parallel
             results = await asyncio.gather(
@@ -120,16 +191,32 @@ class MCEService:
                 return_exceptions=True,
             )
 
-            # Evaluate results
-            any_failure = False
+            # Evaluate first-round results
+            failed_vehicles = []
             for vid, result in zip(vehicle_ids, results):
                 if isinstance(result, Exception):
-                    any_failure = True
                     self._log_event(db, mission_id, "vehicle_error", "system", {
                         "vehicle_id": vid, "error": str(result)
                     })
+                    failed_vehicles.append(vid)
                 elif result is False:
-                    any_failure = True
+                    failed_vehicles.append(vid)
+
+            # Second round: reassign pending tasks from failed vehicles to healthy ones
+            if failed_vehicles and not self._aborted.get(mission_id):
+                reassigned = await self._reassign_pending(
+                    db, mission, failed_vehicles, constraints, token
+                )
+                if reassigned:
+                    # Recompute overall success from task states
+                    pass
+
+            # Check for any task still pending after both rounds
+            pending_count = db.query(MissionTask).filter(
+                MissionTask.mission_id == mission.id,
+                MissionTask.state.in_([TaskState.PENDING, TaskState.RUNNING]),
+            ).count()
+            any_failure = pending_count > 0
 
             if self._aborted.get(mission_id):
                 mission.state = MissionState.ABORTED
@@ -280,6 +367,7 @@ class MCEService:
             task_row.started_at = datetime.utcnow()
             db.commit()
             self._log_event(db, mission.id, "task_start", "system", {
+                "task_id": task_row.id,
                 "task_type": task_row.task_type,
                 "order_index": task_row.order_index,
                 "vehicle_id": vehicle_id,

@@ -803,3 +803,73 @@ async def get_mission_replay(
             "event_count": len(events),
         },
     }
+
+# ---------------------------------------------------------------------------
+# Fleet allocation view
+# ---------------------------------------------------------------------------
+@router.get("/missions/{mission_id}/allocation")
+async def get_mission_allocation(
+    mission_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Show which vehicle is executing which tasks for a mission.
+    Combines the persisted MissionTask rows with the assignment groups.
+    """
+    mission = db.query(Mission).filter(Mission.id == mission_id).first()
+    if not mission:
+        raise HTTPException(404, "Mission not found")
+
+    tasks = (
+        db.query(MissionTask)
+        .filter(MissionTask.mission_id == mission_id)
+        .order_by(MissionTask.order_index.asc())
+        .all()
+    )
+
+    # Group tasks by the vehicle_id stamped in the task_start event
+    from backend.models import MissionEventV2 as MissionEvent
+
+    events = (
+        db.query(MissionEvent)
+        .filter(MissionEvent.mission_id == mission_id)
+        .order_by(MissionEvent.timestamp.asc())
+        .all()
+    )
+
+    # Map task_id -> vehicle_id from task_start events
+    task_vehicle_map = {}
+    for e in events:
+        if e.event_type == "task_start":
+            d = e.details or {}
+            tid = d.get("task_id")
+            vid = d.get("vehicle_id")
+            if tid and vid and tid not in task_vehicle_map:
+                task_vehicle_map[tid] = vid
+
+    groups: dict = {}
+    for t in tasks:
+        vid = task_vehicle_map.get(t.id, "unassigned")
+        groups.setdefault(vid, []).append({
+            "task_id": t.id,
+            "task_type": t.task_type,
+            "order_index": t.order_index,
+            "state": t.state.value,
+            "parameters": t.parameters or {},
+        })
+
+    # Reassignment events
+    reassignments = [
+        {"timestamp": e.timestamp.isoformat() if e.timestamp else None,
+         "details": e.details or {}}
+        for e in events
+        if e.event_type in ("fleet_allocated", "fleet_reallocated", "reassignment_failed")
+    ]
+
+    return {
+        "mission_id": mission_id,
+        "assigned_vehicles": mission.assigned_vehicles or [],
+        "groups": groups,
+        "reassignments": reassignments,
+    }

@@ -39,6 +39,14 @@ class VehicleSimulator:
         _seed = int(_hashlib.md5(self.vehicle_id.encode()).hexdigest()[:8], 16)
         self.sensors = SensorSuite(self.vehicle_id, seed=_seed)
 
+        # Fleet capabilities — assigned at creation, persisted to DB
+        self.capabilities = {
+            "mission_types": ["inspect", "patrol", "search", "deliver"],
+            "max_flight_time_s": 1200,
+            "max_payload_kg": 0.5,
+            "battery_capacity_wh": 100.0,
+        }
+
         # Filtered estimate state (persists across ticks)
         self._prev_estimate = None
 
@@ -331,6 +339,7 @@ class VehicleSimulator:
             "target_x": float(self.target[0]) if self.target else None,
             "target_y": float(self.target[1]) if self.target else None,
             "target_z": float(self.target[2]) if self.target else None,
+            "capabilities": self.capabilities,
         }
 
     @classmethod
@@ -354,4 +363,6 @@ class VehicleSimulator:
                 float(data["target_y"]),
                 float(data["target_z"]),
             ]
+        if data.get("capabilities"):
+            v.capabilities = dict(data["capabilities"])
         return v
