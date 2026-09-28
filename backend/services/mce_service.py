@@ -19,6 +19,7 @@ from backend.models import (
     MissionEventV2 as MissionEvent, MissionState, TaskState,
 )
 from src.mce.pcs.mission_pcs import MissionPCS
+from backend.services.failsafe_service import failsafe_service
 from src.mce.llm.advisor import MissionAdvisor
 from src.governance.audit_logger import AuditLogger
 
@@ -164,6 +165,86 @@ class MCEService:
     # ------------------------------------------------------------------
     # Per-vehicle sub-plan executor
     # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    # Fail-safe evaluation
+    # ------------------------------------------------------------------
+    async def _check_failsafe(
+        self,
+        db: Session,
+        mission: "Mission",
+        vehicle_id: str,
+        telemetry: Dict[str, Any],
+        token: str,
+    ) -> bool:
+        """
+        Evaluate fail-safe thresholds against live telemetry.
+
+        Returns True if a fail-safe action was triggered (mission should stop),
+        False if the mission should continue.
+
+        Side effects:
+          - Logs a 'failsafe_triggered' event
+          - Transitions the mission to FAILED (or COMPLETED for successful RTL)
+          - Sends the appropriate command to the vehicle
+        """
+        constraints = mission.constraints or {}
+        decision = failsafe_service.evaluate(
+            telemetry=telemetry,
+            constraints=constraints,
+            mission_state=mission.state.value if mission.state else "executing",
+        )
+
+        if decision["action"] == "none":
+            return False
+
+        # Emit a dedicated event so the audit trail shows the fail-safe
+        self._log_event(db, mission.id, "failsafe_triggered", "system", {
+            "vehicle_id": vehicle_id,
+            "action": decision["action"],
+            "reason": decision["reason"],
+            "severity": decision["severity"],
+            "triggered_by": decision.get("triggered_by"),
+            "telemetry_snapshot": {
+                "battery": telemetry.get("battery"),
+                "position": telemetry.get("position"),
+                "status": telemetry.get("status"),
+                "motor_ok": telemetry.get("motor_ok"),
+            },
+        })
+
+        AuditLogger.log("FAILSAFE_TRIGGERED", {
+            "mission_id": mission.id,
+            "vehicle_id": vehicle_id,
+            "action": decision["action"],
+            "reason": decision["reason"],
+        })
+
+        # Send the corresponding vehicle command
+        if decision["action"] == "rtl":
+            await self._send_vehicle_command(vehicle_id, "rtl", {}, token)
+        elif decision["action"] == "land":
+            await self._send_vehicle_command(vehicle_id, "land", {}, token)
+        elif decision["action"] == "abort":
+            await self._send_vehicle_command(vehicle_id, "abort", {}, token)
+
+        # Transition the mission. Use FAILED so it clearly ended in a
+        # non-operational state, with the reason captured.
+        from backend.models import MissionState
+        mission.state = MissionState.FAILED
+        mission.error_message = f"Fail-safe: {decision['reason']}"
+        mission.completed_at = datetime.utcnow()
+        db.commit()
+
+        # Mark this mission as aborted in-memory so all running loops exit
+        self._aborted[mission.id] = True
+
+        logger.warning(
+            "FAILSAFE on mission %s: %s (%s)",
+            mission.id, decision["action"], decision["reason"],
+        )
+        return True
+
     async def _run_vehicle_plan(
         self,
         db: Session,
@@ -295,6 +376,12 @@ class MCEService:
 
             telemetry = await self._get_telemetry(vehicle_id, token)
             if telemetry is None:
+                return False
+
+            # Fail-safe check runs on every telemetry poll, BEFORE any
+            # other logic. If it triggers, the mission is over.
+            triggered = await self._check_failsafe(db, mission, vehicle_id, telemetry, token)
+            if triggered:
                 return False
 
             if task_row.task_type == "takeoff":

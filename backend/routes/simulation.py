@@ -134,6 +134,8 @@ async def inject_failure(
 
     # Sensor-specific failure modes go to the SensorSuite
     sensor_modes = {"gps_loss", "baro_loss", "compass_loss", "baro_drift", "compass_error"}
+    # battery_drop is handled by the simulator core, not the sensor suite
+    vehicle_modes = {"motor_failure", "battery_drop"}
     if req.mode in sensor_modes:
         result = v.set_sensor_failure(req.mode, req.enable)
     else:

@@ -209,9 +209,13 @@ class VehicleSimulator:
             self.gps_ok = not enable
         elif mode == "motor_failure":
             self.motor_ok = not enable
+        elif mode == "battery_drop":
+            # Debug mode: set battery to a specific value to test fail-safes
+            # enable=True drops to 8%; enable=False restores to 100%
+            self.battery = 100.0 if not enable else 8.0
         else:
             return {"ok": False, "error": f"Unknown failure mode: {mode}"}
-        return {"ok": True, "gps_ok": self.gps_ok, "motor_ok": self.motor_ok}
+        return {"ok": True, "gps_ok": self.gps_ok, "motor_ok": self.motor_ok, "battery": self.battery}
 
     def telemetry(self) -> Dict[str, Any]:
         return {
