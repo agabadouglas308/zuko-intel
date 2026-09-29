@@ -66,7 +66,7 @@ export default function MissionDebrief() {
   const mapRef = useRef<L.Map | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const polylineRef = useRef<L.Polyline | null>(null)
-  const markerRef = useRef<L.Marker | null>(null)
+  const markerRef = useRef<L.CircleMarker | L.Marker | null>(null)
   const startMarkerRef = useRef<L.CircleMarker | null>(null)
   const endMarkerRef = useRef<L.CircleMarker | null>(null)
   const timelineRef = useRef<HTMLDivElement | null>(null)

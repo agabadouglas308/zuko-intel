@@ -1,4 +1,4 @@
-import { useState, FormEvent, useEffect } from 'react'
+import { useState, type FormEvent, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import axios from '../api'
 
@@ -8,12 +8,6 @@ interface VehicleInfo {
   battery: number
   gps_ok: boolean
   motor_ok: boolean
-}
-
-interface Vehicle {
-  vehicle_id: string
-  name: string
-  status: string
 }
 
 export default function MissionNew() {
