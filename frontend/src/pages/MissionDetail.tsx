@@ -48,7 +48,8 @@ export default function MissionDetail() {
   const { id } = useParams<{ id: string }>()
   const [mission, setMission] = useState<Mission | null>(null)
   const [events, setEvents] = useState<MissionEvent[]>([])
-    const [busy, setBusy] = useState(false)
+  const [allocation, setAllocation] = useState<any>(null)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [wsConnected, setWsConnected] = useState(false)
   const eventsEndRef = useRef<HTMLDivElement>(null)
@@ -59,6 +60,9 @@ export default function MissionDetail() {
     axios.get(`/missions/${id}`)
       .then(r => { setMission(r.data); setError('') })
       .catch(e => setError(e?.response?.data?.detail || 'Mission not found'))
+    axios.get(`/missions/${id}/allocation`)
+      .then(r => setAllocation(r.data))
+      .catch(() => {})
   }
 
   // Poll only the mission body (small payload)
