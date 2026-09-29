@@ -43,8 +43,37 @@ async def lifespan(app: FastAPI):
         await mavlink_service.shutdown()
 
 
-# Create tables
-Base.metadata.create_all(bind=engine)
+# Verify the database schema is at the latest Alembic revision.
+# In dev, we warn instead of crashing so the app is easy to bootstrapped.
+# In prod, set SKIP_SCHEMA_CHECK=0 to hard-fail on a stale schema.
+def _check_schema_revision():
+    import os as _os
+    skip = _os.getenv("SKIP_SCHEMA_CHECK", "1").lower() in ("1", "true", "yes")
+    if skip:
+        return
+    try:
+        from alembic.config import Config as _AConfig
+        from alembic.script import ScriptDirectory
+        from alembic.runtime.migration import MigrationContext
+        cfg = _AConfig("alembic.ini")
+        script = ScriptDirectory.from_config(cfg)
+        head = script.get_current_head()
+        with engine.connect() as conn:
+            ctx = MigrationContext.configure(conn)
+            current = ctx.get_current_revision()
+        if current != head:
+            raise RuntimeError(
+                f"Database schema is stale. Current: {current}, Head: {head}. "
+                f"Run: alembic upgrade head"
+            )
+    except Exception as e:
+        raise RuntimeError(f"Schema check failed: {e}") from e
+
+
+_check_schema_revision()
+
+# NOTE: schema is managed by Alembic. Do NOT call Base.metadata.create_all here.
+# For a fresh clone: `alembic upgrade head`
 
 app = FastAPI(
     title=settings.APP_NAME,

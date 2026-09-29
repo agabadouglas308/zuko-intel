@@ -68,11 +68,11 @@ def list_pending_requests(
     # Only users with role 'admin' or 'approver' can see pending requests
     if current_user.role not in ["admin", "approver"]:
         raise HTTPException(status_code=403, detail="Insufficient permissions")
-    
+
     requests = db.query(ApprovalRequest).filter(
         ApprovalRequest.status == ApprovalStatus.PENDING
     ).order_by(ApprovalRequest.created_at.desc()).all()
-    
+
     return [
         ApprovalRequestOut(
             request_id=r.request_id,
@@ -100,14 +100,14 @@ def approve_request(
         raise HTTPException(status_code=404, detail="Request not found")
     if approval.status != ApprovalStatus.PENDING:
         raise HTTPException(status_code=400, detail="Request is not pending")
-    
+
     approval.status = ApprovalStatus.APPROVED
     approval.approver_id = current_user.id
     approval.resolved_at = datetime.utcnow()
     approval.reason = data.reason
     db.commit()
     db.refresh(approval)
-    
+
     return ApprovalRequestOut(
         request_id=approval.request_id,
         requester_id=approval.requester_id,
@@ -133,14 +133,14 @@ def deny_request(
         raise HTTPException(status_code=404, detail="Request not found")
     if approval.status != ApprovalStatus.PENDING:
         raise HTTPException(status_code=400, detail="Request is not pending")
-    
+
     approval.status = ApprovalStatus.DENIED
     approval.approver_id = current_user.id
     approval.resolved_at = datetime.utcnow()
     approval.reason = data.reason
     db.commit()
     db.refresh(approval)
-    
+
     return ApprovalRequestOut(
         request_id=approval.request_id,
         requester_id=approval.requester_id,
@@ -166,7 +166,7 @@ def get_approval_status(
     # Users can only see their own requests, or approvers can see any
     if approval.requester_id != current_user.id and current_user.role not in ["admin", "approver"]:
         raise HTTPException(status_code=403, detail="Insufficient permissions")
-    
+
     return ApprovalRequestOut(
         request_id=approval.request_id,
         requester_id=approval.requester_id,

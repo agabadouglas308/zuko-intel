@@ -29,7 +29,7 @@ class Mission(Base):
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
     completed_at = Column(DateTime(timezone=True), nullable=True)
     error_message = Column(Text, nullable=True)
-    
+
 class SandboxExecution(Base):
     __tablename__ = "sandbox_executions"
 
@@ -42,7 +42,7 @@ class SandboxExecution(Base):
     error_message = Column(Text, nullable=True)
     started_at = Column(DateTime(timezone=True), server_default=func.now())
     completed_at = Column(DateTime(timezone=True), nullable=True)
-    execution_time_ms = Column(Integer, nullable=True)    
+    execution_time_ms = Column(Integer, nullable=True)
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
@@ -90,7 +90,7 @@ class ApprovalStatus(str, enum.Enum):
     APPROVED = "approved"
     DENIED = "denied"
     EXPIRED = "expired"
-    
+
 class ApprovalRequest(Base):
     __tablename__ = "approval_requests"
 

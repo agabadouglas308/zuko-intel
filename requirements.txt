@@ -11,3 +11,5 @@ python-jose  # JWT
 passlib  # hashing
 groq  # for Groq APIpymavlink
 astral
+alembic
+pre-commit
