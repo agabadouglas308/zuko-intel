@@ -13,3 +13,9 @@ groq  # for Groq APIpymavlink
 astral
 alembic
 pre-commit
+python-multipart
+pymavlink
+websockets
+pytest
+pytest-asyncio
+httpx
