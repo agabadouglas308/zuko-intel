@@ -90,7 +90,11 @@ class WeatherService:
                 self._weather = await self._fetch()
                 self._last_fetch = now
             except Exception as e:
-                logger.exception("Weather fetch failed: %s", e)
+                # Compact warning — no traceback spam when offline
+                logger.warning(
+                    "Weather fetch failed (%s: %s) — using cached/fallback",
+                    type(e).__name__, str(e)[:120],
+                )
                 if not self._weather:
                     # Fallback: benign weather
                     self._weather = {
