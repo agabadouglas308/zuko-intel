@@ -554,16 +554,12 @@ from backend.config import settings
 
 
 @router.websocket("/missions/{mission_id}/ws")
-async def mission_events_ws(websocket: WebSocket, mission_id: str, token: str = Query(...)):
-    """Stream mission events live. Connect with ?token=<jwt>."""
-    try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        username = payload.get("sub")
-        if not username:
-            await websocket.close(code=1008)
-            return
-    except JWTError:
-        await websocket.close(code=1008)
+async def mission_events_ws(websocket: WebSocket, mission_id: str, ticket: str = Query(...)):
+    """Stream mission events live. Connect with ?ticket=<one-time-ticket>."""
+    from backend.services.ws_ticket_service import ws_ticket_service
+    username = ws_ticket_service.consume(ticket)
+    if not username:
+        await websocket.close(code=1008)  # policy violation
         return
 
     await websocket.accept()

@@ -26,3 +26,11 @@ axios.interceptors.response.use(
 )
 
 export default axios
+
+/**
+ * Fetch a one-time WebSocket ticket (30s TTL, single use).
+ */
+export async function getWSTicket(): Promise<string> {
+  const r = await axios.post('/auth/ws-ticket')
+  return r.data.ticket
+}

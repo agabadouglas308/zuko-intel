@@ -2,6 +2,8 @@ import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from backend.middleware.security_headers import SecurityHeadersMiddleware
+from backend.services.endpoint_rate_limiter import endpoint_rate_limiter
 
 from backend.database import engine, Base
 from backend.routes import health, missions, sandbox, agent, auth, approval, simulation, missions_new, audit
@@ -82,13 +84,56 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
+
+# Security headers on every response
+app.add_middleware(SecurityHeadersMiddleware)
+
+# General endpoint rate limiting (per user, per category)
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
+
+
+class EndpointRateLimitMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        # Skip for auth endpoints (they have their own limiter) and health
+        path = request.url.path
+        if path.startswith("/auth") or path.startswith("/health") or path.startswith("/docs") or path.startswith("/openapi"):
+            return await call_next(request)
+
+        # Extract username from JWT if present
+        username = None
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            token = auth_header[7:]
+            try:
+                from jose import jwt as _jwt
+                from backend.config import settings as _s
+                payload = _jwt.decode(token, _s.SECRET_KEY, algorithms=[_s.ALGORITHM])
+                username = payload.get("sub")
+            except Exception:
+                pass
+
+        if username:
+            allowed, retry_after = endpoint_rate_limiter.check(username, path)
+            if not allowed:
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": f"Rate limit exceeded. Retry in {retry_after}s."},
+                    headers={"Retry-After": str(retry_after)},
+                )
+
+        return await call_next(request)
+
+
+app.add_middleware(EndpointRateLimitMiddleware)
 
 app.include_router(health.router, tags=["Health"])
 app.include_router(missions.router, tags=["Missions"])

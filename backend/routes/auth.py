@@ -9,6 +9,7 @@ from pydantic import BaseModel
 import os
 
 from backend.database import get_db
+from backend.services.ws_ticket_service import ws_ticket_service
 from backend.services.auth_rate_limiter import login_limiter
 from backend.models import User
 
@@ -22,6 +23,21 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
 SECRET_KEY = os.getenv("SECRET_KEY", "dev-secret-key")
 ALGORITHM = os.getenv("ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", 30))
+
+
+
+
+def validate_password_strength(password: str) -> None:
+    """Raise HTTPException(400) if the password doesn't meet policy."""
+    import re as _re
+    if len(password) < 8:
+        raise HTTPException(400, "Password must be at least 8 characters")
+    if not _re.search(r"[A-Z]", password):
+        raise HTTPException(400, "Password must contain an uppercase letter")
+    if not _re.search(r"[a-z]", password):
+        raise HTTPException(400, "Password must contain a lowercase letter")
+    if not _re.search(r"[0-9]", password):
+        raise HTTPException(400, "Password must contain a digit")
 
 class UserCreate(BaseModel):
     username: str
@@ -82,6 +98,7 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
 
 @router.post("/auth/register", response_model=UserOut)
 def register(user_data: UserCreate, db: Session = Depends(get_db)):
+    validate_password_strength(user_data.password)
     existing = get_user(db, user_data.username)
     if existing:
         raise HTTPException(status_code=400, detail="Username already registered")
@@ -135,3 +152,17 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(),
 @router.get("/auth/me", response_model=UserOut)
 def read_users_me(current_user: User = Depends(get_current_user)):
     return UserOut(username=current_user.username, role=current_user.role, is_active=bool(current_user.is_active))
+
+class WSTicket(BaseModel):
+    ticket: str
+    expires_in: int
+
+
+@router.post("/auth/ws-ticket", response_model=WSTicket)
+def create_ws_ticket(current_user: User = Depends(get_current_user)):
+    """
+    Issue a short-lived single-use ticket for WebSocket authentication.
+    Use the ticket in the WS URL: /path/to/ws?ticket=<ticket>
+    """
+    ticket, ttl = ws_ticket_service.issue(current_user.username)
+    return WSTicket(ticket=ticket, expires_in=ttl)

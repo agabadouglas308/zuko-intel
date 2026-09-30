@@ -177,17 +177,20 @@ export default function Vehicles() {
     for (const vid of ids) {
       if (wsRefs.current[vid]) continue
       const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
-      const url = `${proto}://${window.location.host}/sim/vehicles/${vid}/ws`
-      const ws = new WebSocket(url)
-      ws.onmessage = (msg) => {
-        try {
-          const data: Telemetry = JSON.parse(msg.data)
-          if ((data as any).error) return
-          setTelemetry(prev => ({ ...prev, [vid]: data }))
-        } catch { /* ignore */ }
-      }
-      ws.onclose = () => { delete wsRefs.current[vid] }
-      wsRefs.current[vid] = ws
+      // Ticket-based auth for WebSockets
+      axios.post('/auth/ws-ticket').then(r => {
+        const url = `${proto}://${window.location.host}/sim/vehicles/${vid}/ws?ticket=${encodeURIComponent(r.data.ticket)}`
+        const ws = new WebSocket(url)
+        ws.onmessage = (msg) => {
+          try {
+            const data: Telemetry = JSON.parse(msg.data)
+            if ((data as any).error) return
+            setTelemetry(prev => ({ ...prev, [vid]: data }))
+          } catch { /* ignore */ }
+        }
+        ws.onclose = () => { delete wsRefs.current[vid] }
+        wsRefs.current[vid] = ws
+      }).catch(() => {})
     }
   }, [ids])
 

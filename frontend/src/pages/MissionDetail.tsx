@@ -80,12 +80,19 @@ export default function MissionDetail() {
 
     // Build the WebSocket URL through the Vite proxy
     const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
-    const wsUrl = `${proto}://${window.location.host}/missions/${id}/ws?token=${encodeURIComponent(token)}`
 
     let retries = 0
     const maxRetries = 5
 
-    const connect = () => {
+    const connect = async () => {
+      let ticket = ''
+      try {
+        const r = await axios.post('/auth/ws-ticket')
+        ticket = r.data.ticket
+      } catch {
+        return
+      }
+      const wsUrl = `${proto}://${window.location.host}/missions/${id}/ws?ticket=${encodeURIComponent(ticket)}`
       const ws = new WebSocket(wsUrl)
       wsRef.current = ws
 

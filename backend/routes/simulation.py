@@ -1,6 +1,6 @@
 import asyncio
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, Query
 from pydantic import BaseModel
 from typing import Dict, Any, List
 
@@ -192,8 +192,14 @@ async def list_all_mavlink(current_user: User = Depends(get_current_user)):
 
 
 @router.websocket("/sim/vehicles/{vehicle_id}/ws")
-async def websocket_telemetry(websocket: WebSocket, vehicle_id: str):
+async def websocket_telemetry(websocket: WebSocket, vehicle_id: str, ticket: str = Query(...)):
     """WebSocket stream of telemetry at ~2 Hz."""
+    # Ticket-based auth
+    from backend.services.ws_ticket_service import ws_ticket_service
+    # We accept the connection only if a valid ticket is consumed.
+    if not ws_ticket_service.consume(ticket):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     try:
         while True:

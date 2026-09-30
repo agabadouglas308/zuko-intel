@@ -9,7 +9,7 @@ async def test_register_new_user(client):
     username = f"reg_{uuid.uuid4().hex[:8]}"
     r = await client.post("/auth/register", json={
         "username": username,
-        "password": "secret123",
+        "password": "Secret123",
         "role": "operator",
     })
     assert r.status_code == 200, r.text
@@ -21,7 +21,7 @@ async def test_register_new_user(client):
 
 async def test_register_duplicate_username_fails(client):
     username = f"dup_{uuid.uuid4().hex[:8]}"
-    payload = {"username": username, "password": "x123", "role": "operator"}
+    payload = {"username": username, "password": "Valid123", "role": "operator"}
     r1 = await client.post("/auth/register", json=payload)
     assert r1.status_code == 200
     r2 = await client.post("/auth/register", json=payload)
