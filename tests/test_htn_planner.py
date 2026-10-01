@@ -83,3 +83,117 @@ def test_plan_is_deterministic(planner):
     p2 = planner.plan(*args)
     assert [t["task_type"] for t in p1] == [t["task_type"] for t in p2]
     assert [t["order_index"] for t in p1] == [t["order_index"] for t in p2]
+
+def test_perimeter_plan_shape(planner):
+    plan = planner.plan(
+        "perimeter",
+        "Perimeter sweep",
+        {"polygon": [
+            {"x": 100, "y": 0, "z": 25},
+            {"x": 100, "y": 100, "z": 25},
+            {"x": 0, "y": 100, "z": 25},
+        ], "cruise_alt": 25, "loops": 1, "close_loop": True},
+    )
+    assert plan[0]["task_type"] == "takeoff"
+    assert plan[-1]["task_type"] == "land"
+    navigates = [t for t in plan if t["task_type"] == "navigate"]
+    # 3 polygon vertices + 1 closure + 1 RTL = 5 navigates
+    assert len(navigates) == 5
+
+
+def test_perimeter_multiple_loops(planner):
+    plan = planner.plan(
+        "perimeter",
+        "Two-loop perimeter",
+        {"polygon": [
+            {"x": 50, "y": 0},
+            {"x": 50, "y": 50},
+        ], "loops": 2, "close_loop": False, "cruise_alt": 20},
+    )
+    navigates = [t for t in plan if t["task_type"] == "navigate"]
+    # 2 vertices * 2 loops + 1 RTL = 5
+    assert len(navigates) == 5
+
+
+def test_grid_scan_produces_alternating_sweeps(planner):
+    plan = planner.plan(
+        "grid_scan",
+        "Dense grid",
+        {"center": {"x": 0, "y": 0}, "width": 100, "height": 100,
+         "spacing": 25, "overlap_pct": 0, "cruise_alt": 30, "sweep_axis": "x"},
+    )
+    navigates = [t for t in plan if t["task_type"] == "navigate"]
+    # At least 4 rows * 2 endpoints = 8 navigates, plus RTL = 9
+    assert len(navigates) >= 8
+    assert plan[0]["task_type"] == "takeoff"
+    assert plan[-1]["task_type"] == "land"
+
+
+def test_grid_scan_overlap_reduces_spacing(planner):
+    plan_no_overlap = planner.plan(
+        "grid_scan",
+        "No overlap",
+        {"center": {"x": 0, "y": 0}, "width": 100, "height": 100,
+         "spacing": 20, "overlap_pct": 0, "cruise_alt": 30},
+    )
+    plan_overlap = planner.plan(
+        "grid_scan",
+        "With overlap",
+        {"center": {"x": 0, "y": 0}, "width": 100, "height": 100,
+         "spacing": 20, "overlap_pct": 50, "cruise_alt": 30},
+    )
+    # With overlap, spacing is smaller, so more rows, so more navigates
+    assert len(plan_overlap) > len(plan_no_overlap)
+
+
+def test_waypoint_list_preserves_order(planner):
+    waypoints = [
+        {"x": 10, "y": 0, "z": 20},
+        {"x": 10, "y": 10, "z": 25},
+        {"x": 0, "y": 10, "z": 30},
+    ]
+    plan = planner.plan(
+        "waypoint_list",
+        "Operator-supplied",
+        {"waypoints": waypoints, "cruise_alt": 20},
+    )
+    navigates = [t for t in plan if t["task_type"] == "navigate"]
+    # 3 user waypoints + 1 RTL = 4 navigates
+    assert len(navigates) == 4
+    # Verify the first three navigate to the supplied coordinates in order
+    assert navigates[0]["parameters"]["x"] == 10
+    assert navigates[0]["parameters"]["y"] == 0
+    assert navigates[1]["parameters"]["x"] == 10
+    assert navigates[1]["parameters"]["y"] == 10
+    assert navigates[2]["parameters"]["x"] == 0
+    assert navigates[2]["parameters"]["y"] == 10
+
+
+def test_survey_includes_hover_at_each_grid_point(planner):
+    plan = planner.plan(
+        "survey",
+        "Aerial survey",
+        {"center": {"x": 0, "y": 0}, "width": 60, "height": 60,
+         "spacing": 20, "cruise_alt": 30, "capture_alt": 15, "hover_seconds": 3},
+    )
+    hovers = [t for t in plan if t["task_type"] == "hover"]
+    # At least 4 grid points -> at least 4 hovers
+    assert len(hovers) >= 4
+    # Verify hover duration
+    for h in hovers:
+        assert h["parameters"]["seconds"] == 3
+    assert plan[0]["task_type"] == "takeoff"
+    assert plan[-1]["task_type"] == "land"
+
+
+def test_unknown_type_still_falls_back(planner):
+    plan = planner.plan("not_a_real_type", "fallback", {})
+    assert plan[0]["task_type"] == "takeoff"
+    assert plan[-1]["task_type"] == "land"
+
+
+def test_perimeter_with_empty_polygon_falls_back(planner):
+    plan = planner.plan("perimeter", "empty", {"polygon": []})
+    # Falls back to _plan_custom -> takeoff, hover, land
+    types = [t["task_type"] for t in plan]
+    assert types == ["takeoff", "hover", "land"]

@@ -174,6 +174,10 @@ class MissionType(str, enum.Enum):
     PATROL = "patrol"
     SEARCH = "search"
     DELIVER = "deliver"
+    PERIMETER = "perimeter"
+    GRID_SCAN = "grid_scan"
+    WAYPOINT_LIST = "waypoint_list"
+    SURVEY = "survey"
     CUSTOM = "custom"
 
 

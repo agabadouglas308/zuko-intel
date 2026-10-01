@@ -1,0 +1,313 @@
+# ZukoIntel — Security Model
+
+This document describes the threat model, the security controls in
+place, and the practices that keep the platform safe to operate.
+
+---
+
+## Scope
+
+ZukoIntel is a governance and mission-management layer for autonomous
+systems. It does not control motors or actuators directly. It plans,
+authorizes, and monitors missions, and forwards commands to compliant
+flight controllers over MAVLink.
+
+The security model must protect:
+
+1. The platform itself (backend, database, frontend).
+2. The audit trail (who did what, when).
+3. The command channel to vehicles.
+4. Any credentials or secrets used to access external services.
+
+---
+
+## Threat Model
+
+### Assets
+- User accounts and their roles.
+- Mission plans, tasks, and events.
+- Approval records and audit logs.
+- Vehicle identity and telemetry.
+- API credentials (GROQ, database, JWT signing key).
+- The MAVLink command channel.
+
+### Adversaries
+- External attacker with network access to the backend.
+- Malicious insider with a low-privilege account.
+- Compromised tool submitted to the sandbox.
+- Stolen or leaked API credentials.
+- Replay or tampering of the MAVLink channel.
+
+### What Is Out of Scope
+- Nation-state level physical access.
+- Supply chain compromise of Docker or the OS.
+- Zero-day vulnerabilities in Python, FastAPI, or PostgreSQL.
+- Radio-frequency jamming or spoofing of a real drone's RC link.
+- Physical theft of a real drone.
+
+---
+
+## Authentication
+
+### Identity
+- Users register with a username, a password, and a role.
+- Passwords are hashed with PBKDF2-SHA256.
+- Login exchanges credentials for a JWT signed with the server's
+  SECRET_KEY.
+
+### Password Policy
+- Minimum 8 characters.
+- Must contain an uppercase letter, a lowercase letter, and a digit.
+- Policy is enforced in backend/routes/auth.py at registration.
+
+### Session Tokens (JWT)
+- Algorithm: HS256 (configurable).
+- Expiry: 30 minutes by default (ACCESS_TOKEN_EXPIRE_MINUTES).
+- Subject claim: the username.
+- Role claim: the user's role, used for RBAC checks.
+
+### Login Rate Limiting
+- 5 failed attempts per (username, client_ip) within 5 minutes.
+- Lockout duration: 15 minutes.
+- State is in-memory; restart the backend to clear.
+
+### WebSocket Authentication
+- WebSockets do not accept the JWT directly in the URL.
+- Instead, the client calls POST /auth/ws-ticket to obtain a
+  single-use, 30-second ticket.
+- The ticket is consumed on connect; replay attempts are rejected
+  with a 1008 policy violation.
+
+---
+
+## Authorization
+
+### Roles
+- admin: full access, can approve missions, change config, delete
+  tools, read the audit log.
+- approver: can approve missions and read the audit log. Cannot
+  delete tools or change config.
+- operator: can create and execute missions, use tools, and view
+  state.
+
+### Enforcement
+- Route-level: FastAPI dependencies require_role("admin") or
+  require_role("approver") gate sensitive endpoints.
+- Tool-level: the ToolPermission table maps (tool_id, role) to
+  allowed / requires_approval.
+- Mission-level: the policy service assigns a risk level and an
+  approver_roles list; the approval endpoint enforces it.
+
+### Approval Workflow
+- Any action that the policy service marks as requiring approval
+  generates an ApprovalRequest row.
+- The request records requester_id, approver_id, action_type,
+  action_details, status, and resolved_at.
+- Approvers can approve or deny; the mission does not proceed until
+  an authorized approver acts.
+
+---
+
+## Endpoint Rate Limiting
+
+Per-user, per-category token buckets applied as middleware:
+
+| Category  | Limit        | Endpoints                    |
+|-----------|--------------|------------------------------|
+| missions  | 600 / minute | /missions, /mission          |
+| sim       | 600 / minute | /sim                         |
+| sandbox   | 60 / minute  | /sandbox                     |
+| agent     | 30 / minute  | /agent, /tool                |
+| default   | 600 / minute | all other authenticated paths|
+
+Exempt: /auth, /health, /docs, /openapi, /audit.
+
+On 429, the Retry-After header indicates how many seconds to wait.
+
+---
+
+## Sandbox Isolation
+
+Untrusted code is executed inside Docker containers with strict limits:
+
+- Network: --network none.
+- CPU: 0.5 cores.
+- Memory: 256 MB.
+- Processes: pids-limit 64.
+- File handles: ulimit nofile=256.
+- Filesystem: read-only outside a per-execution temp directory.
+- Non-root user mapped to the host UID to avoid permission escapes.
+
+Every execution is persisted to sandbox_executions with the user,
+tool, parameters, and outcome.
+
+---
+
+## Audit Trail
+
+Two parallel records are kept:
+
+1. logs/audit.jsonl (append-only, local disk).
+2. audit_logs table in PostgreSQL.
+
+Each entry records:
+
+- timestamp
+- action (e.g., MISSION_APPROVED, FAILSAFE_TRIGGERED)
+- user_id (when applicable)
+- mission_id (when applicable)
+- details (structured payload)
+
+The /audit endpoint exposes read access to admins and approvers, with
+filters and CSV export.
+
+Audit writes are fail-open: if the log file or DB is unavailable, the
+primary action still succeeds, but a warning is emitted.
+
+---
+
+## Secrets Management
+
+- All secrets live in .env, which is gitignored.
+- Nothing sensitive is committed to the repository.
+- Every module reads secrets via os.getenv.
+- The CI uses dummy secrets so builds do not require real credentials.
+
+Rotation guidance:
+- Rotate SECRET_KEY periodically. All existing JWTs become invalid;
+  users must re-authenticate.
+- Rotate GROQ_API_KEY if it may have leaked. Regenerate from the
+  provider console.
+- Change the default admin password immediately after first login.
+
+A pre-commit hook (detect-private-key) blocks accidental commits of
+private keys.
+
+---
+
+## Network Security
+
+### CORS
+- Allowed origins are read from ALLOWED_ORIGINS in .env.
+- The default is localhost:5173 only.
+- Methods and headers are restricted; wildcards are not used.
+
+### Security Headers
+Every HTTP response includes:
+
+- X-Content-Type-Options: nosniff
+- X-Frame-Options: DENY
+- Referrer-Policy: strict-origin-when-cross-origin
+- Permissions-Policy: geolocation=(), camera=(), microphone=(), ...
+- Strict-Transport-Security: max-age=31536000; includeSubDomains
+- Content-Security-Policy: default-src 'self'; ... (locked down to
+  the specific domains the platform uses)
+
+### WebSocket
+- WebSockets require a single-use ticket.
+- Ticketed connections are bound to the requesting user.
+
+---
+
+## MAVLink Channel
+
+MAVLink has no built-in authentication. Current mitigations:
+
+- The bridge binds to 127.0.0.1 (loopback) by default, so only local
+  processes can reach it.
+- To accept external GCS connections, change the binding in
+  src/mavlink/bridge.py to 0.0.0.0 and place the link inside a VPN or
+  an encrypted tunnel.
+- Never expose a MAVLink UDP port to the public internet.
+
+For real hardware deployment:
+- Use a dedicated RF link separate from the internet.
+- Enable MAVLink 2 signing if the flight controller supports it.
+
+---
+
+## Input Validation
+
+- All request bodies are validated by Pydantic models.
+- Length, pattern, and payload-size limits are enforced at the schema
+  level (e.g., mission name max 120 chars, objective max 1000).
+- Database queries use SQLAlchemy with bound parameters; raw SQL is
+  not used anywhere.
+- File paths used by the sandbox are generated server-side; user input
+  is never interpolated into shell commands.
+
+---
+
+## Dependency and CI Security
+
+- Dependencies are pinned in requirements.txt.
+- The CI runs pytest and a frontend type-check on every push.
+- A pre-commit hook runs detect-private-key, check-yaml, and file
+  integrity checks.
+- Dependabot can be enabled on GitHub to flag vulnerable dependencies.
+
+Recommended: enable Dependabot alerts and security advisories in the
+GitHub repository settings.
+
+---
+
+## Incident Response
+
+### Suspected credential leak
+1. Rotate the affected secret immediately in .env.
+2. Restart the backend.
+3. Audit /audit for unexpected activity in the last 24 hours.
+4. Notify affected users.
+
+### Suspected account compromise
+1. Change the user's password.
+2. Revoke active JWTs by rotating SECRET_KEY (forces all users to
+   re-authenticate).
+3. Review audit logs for actions taken by that user.
+
+### Suspected sandbox escape
+1. Stop the backend to halt new sandbox jobs.
+2. Inspect logs/sandbox_outputs and sandbox_executions for the
+   offending payload.
+3. Patch the sandbox image and rebuild.
+4. Re-enable.
+
+### Suspected MAVLink tampering
+1. Disconnect the bridge (stop the backend, or delete all vehicles).
+2. Inspect the audit log for unexpected command events.
+3. Verify the network path to the flight controller.
+4. Rebind to a trusted transport before resuming.
+
+---
+
+## What Is Not Yet Implemented
+
+The following are on the roadmap and are called out here so they are
+not mistaken for present guarantees:
+
+- Database-backed rate limiting (currently in-memory).
+- Multi-factor authentication.
+- Roles table (roles are strings today; no user-editable role list).
+- JWT key rotation with a kid header.
+- Sessions list and revocation endpoint.
+- mTLS between the backend and the sandbox service.
+- MAVLink 2 signing.
+- Hardware root of trust (TPM) for device identity.
+
+These will be added as the platform matures and before any
+defence-grade deployment.
+
+---
+
+## Reporting a Vulnerability
+
+If you discover a security issue, do not open a public issue.
+
+Contact the maintainers directly. Include:
+
+- A description of the issue.
+- Steps to reproduce.
+- Potential impact.
+- Any suggested fix.
+
+You will receive an acknowledgement within 48 hours.
