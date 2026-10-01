@@ -248,3 +248,53 @@ class MissionEventV2(Base):
     event_type = Column(String(50), nullable=False)         # state_change, task_start, task_end, llm_advice, constraint_violation, etc.
     actor = Column(String(255), nullable=True)              # user_id, "system", "llm"
     details = Column(JSON, nullable=True)
+
+class PerceptionEvent(Base):
+    """A single detection event from any sensor.
+
+    This is the origin of the response audit chain. Every governed response
+    will trace back to one or more PerceptionEvents.
+    """
+    __tablename__ = "perception_events"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    timestamp = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+    # Sensor identity
+    sensor_id = Column(String(64), nullable=False, index=True)
+    sensor_type = Column(String(32), nullable=False)   # camera, thermal, lidar, acoustic, radar, rf
+
+    # Detection
+    object_class = Column(String(64), nullable=False, index=True)  # person, vehicle, drone, unknown
+    confidence = Column(Float, nullable=False)                     # 0.0 to 1.0
+
+    # Position (local NED-style; x=east, y=north, z=up AGL)
+    local_x = Column(Float, nullable=True)
+    local_y = Column(Float, nullable=True)
+    local_z = Column(Float, nullable=True)
+
+    # Position (global WGS-84)
+    lat = Column(Float, nullable=True)
+    lng = Column(Float, nullable=True)
+    alt_msl = Column(Float, nullable=True)
+
+    # Motion
+    heading_deg = Column(Float, nullable=True)
+    speed_mps = Column(Float, nullable=True)
+
+    # Lifecycle: new, tracking, lost, resolved, dismissed, escalated
+    status = Column(String(32), nullable=False, default="new", index=True)
+
+    # Threat classification (Phase 2 fills these in)
+    threat_level = Column(String(32), nullable=True)   # unknown, benign, suspicious, hostile
+    threat_score = Column(Float, nullable=True)        # 0.0 to 1.0
+
+    # Freeform metadata (bounding box, raw classifier output, snapshot URL)
+    details = Column(JSON, nullable=True)
+
+    # Correlations
+    mission_id = Column(String(36), nullable=True, index=True)
+    vehicle_id = Column(String(36), nullable=True)
+
+    # Audit
+    created_by = Column(String(255), nullable=True)
