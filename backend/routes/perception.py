@@ -60,6 +60,11 @@ class ThreatUpdate(BaseModel):
     threat_score: Optional[float] = Field(None, ge=0.0, le=1.0)
 
 
+
+
+class LinkMissionRequest(BaseModel):
+    mission_id: str = Field(..., min_length=1, max_length=36)
+
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
@@ -178,6 +183,21 @@ async def update_threat(
         event = perception_service.set_threat(
             db, event_id, body.threat_level, body.threat_score
         )
+    except PerceptionServiceError as e:
+        raise HTTPException(400, str(e))
+    return perception_service.to_dict(event)
+
+@router.post("/perception/events/{event_id}/link-mission")
+async def link_event_to_mission(
+    event_id: str,
+    body: LinkMissionRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Correlate a perception event with a mission. Used when a response
+    mission is created in reaction to a detection."""
+    try:
+        event = perception_service.link_to_mission(db, event_id, body.mission_id)
     except PerceptionServiceError as e:
         raise HTTPException(400, str(e))
     return perception_service.to_dict(event)

@@ -306,3 +306,26 @@ async def test_list_active_events(client, admin_headers):
     assert a["id"] in ids
     assert b["id"] in ids
     assert c["id"] not in ids
+
+# ---------------------------------------------------------------------------
+# Mission correlation
+# ---------------------------------------------------------------------------
+
+async def test_link_event_to_mission(client, admin_headers):
+    ev = await _create_event(client, admin_headers)
+    r = await client.post(
+        f"/perception/events/{ev['id']}/link-mission",
+        json={"mission_id": "mission-abc-123"},
+        headers=admin_headers,
+    )
+    assert r.status_code == 200
+    assert r.json()["mission_id"] == "mission-abc-123"
+
+
+async def test_link_unknown_event_returns_400(client, admin_headers):
+    r = await client.post(
+        "/perception/events/does-not-exist/link-mission",
+        json={"mission_id": "mission-abc-123"},
+        headers=admin_headers,
+    )
+    assert r.status_code == 400
