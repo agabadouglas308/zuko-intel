@@ -47,6 +47,8 @@ class MissionHTNPlanner:
             return self._plan_waypoint_list(parameters)
         if mt == "survey":
             return self._plan_survey(parameters)
+        if mt == "response":
+            return self._plan_response(parameters)
         return self._plan_custom(parameters)
 
     # ---------- Mission templates ----------
@@ -391,6 +393,69 @@ class MissionHTNPlanner:
         tasks.append(t_rtl)
         t_land = self._task("land", {}, depends_on=[t_rtl["id"]])
         tasks.append(t_land)
+        return self._index(tasks)
+
+    def _plan_response(self, params):
+        """
+        Plan a governed response mission triggered by a perception event.
+
+        Expected params:
+          response_action: observe | follow | warn | contain
+          target: {x, y, z}
+          standoff_m: float
+          loiter_seconds: int
+          cruise_alt: float
+          approach_heading_deg: float
+        """
+        target = params.get("target", {"x": 0.0, "y": 0.0, "z": 0.0})
+        tx = float(target.get("x", 0.0))
+        ty = float(target.get("y", 0.0))
+        tz = float(target.get("z", 0.0))
+        standoff = float(params.get("standoff_m", 30.0))
+        loiter = int(params.get("loiter_seconds", 20))
+        cruise_alt = float(params.get("cruise_alt", 25.0))
+        heading = float(params.get("approach_heading_deg", 0.0))
+
+        import math as _math
+        heading_rad = _math.radians(heading)
+        sx = tx + standoff * _math.sin(heading_rad)
+        sy = ty + standoff * _math.cos(heading_rad)
+
+        tasks = []
+        t_takeoff = self._task("takeoff", {"altitude": cruise_alt})
+        tasks.append(t_takeoff)
+
+        t_cruise = self._task(
+            "navigate",
+            {"x": sx, "y": sy, "z": cruise_alt},
+            depends_on=[t_takeoff["id"]],
+        )
+        tasks.append(t_cruise)
+
+        t_on_station = self._task(
+            "navigate",
+            {"x": sx, "y": sy, "z": tz if tz > 0 else cruise_alt},
+            depends_on=[t_cruise["id"]],
+        )
+        tasks.append(t_on_station)
+
+        t_loiter = self._task(
+            "hover",
+            {"seconds": loiter},
+            depends_on=[t_on_station["id"]],
+        )
+        tasks.append(t_loiter)
+
+        t_rtl = self._task(
+            "navigate",
+            {"x": 0, "y": 0, "z": cruise_alt},
+            depends_on=[t_loiter["id"]],
+        )
+        tasks.append(t_rtl)
+
+        t_land = self._task("land", {}, depends_on=[t_rtl["id"]])
+        tasks.append(t_land)
+
         return self._index(tasks)
 
     def _plan_custom(self, params: Dict[str, Any]) -> List[Dict[str, Any]]:

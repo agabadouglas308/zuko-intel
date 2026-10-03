@@ -178,6 +178,7 @@ class MissionType(str, enum.Enum):
     GRID_SCAN = "grid_scan"
     WAYPOINT_LIST = "waypoint_list"
     SURVEY = "survey"
+    RESPONSE = "response"
     CUSTOM = "custom"
 
 

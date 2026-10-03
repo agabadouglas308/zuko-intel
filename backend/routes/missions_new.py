@@ -41,7 +41,7 @@ class MissionCreateRequest(BaseModel):
     objective: str = Field(..., min_length=3, max_length=1000)
     mission_type: Optional[str] = Field(
         None,
-        pattern="^(inspect|patrol|search|deliver|perimeter|grid_scan|waypoint_list|survey|custom)$",
+        pattern="^(inspect|patrol|search|deliver|perimeter|grid_scan|waypoint_list|survey|response|custom)$",
     )
     parameters: Optional[Dict[str, Any]] = None
     vehicle_id: Optional[str] = Field(None, max_length=64)     # legacy single-vehicle

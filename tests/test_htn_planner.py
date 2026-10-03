@@ -197,3 +197,71 @@ def test_perimeter_with_empty_polygon_falls_back(planner):
     # Falls back to _plan_custom -> takeoff, hover, land
     types = [t["task_type"] for t in plan]
     assert types == ["takeoff", "hover", "land"]
+
+def test_response_plan_shape(planner):
+    plan = planner.plan(
+        "response",
+        "Respond to intrusion",
+        {
+            "response_action": "warn",
+            "target": {"x": 100, "y": 50, "z": 0},
+            "standoff_m": 25,
+            "loiter_seconds": 15,
+            "cruise_alt": 25,
+            "approach_heading_deg": 0,
+        },
+    )
+    types = [t["task_type"] for t in plan]
+    assert types == ["takeoff", "navigate", "navigate", "hover", "navigate", "land"]
+    assert len(plan) == 6
+
+
+def test_response_plan_standoff_placement(planner):
+    plan = planner.plan(
+        "response",
+        "Standoff",
+        {
+            "target": {"x": 100, "y": 100, "z": 0},
+            "standoff_m": 30,
+            "approach_heading_deg": 0,   # north
+            "cruise_alt": 20,
+            "loiter_seconds": 10,
+        },
+    )
+    # First navigate is to (sx, sy) at cruise_alt
+    first_nav = [t for t in plan if t["task_type"] == "navigate"][0]
+    # heading 0 = north; sx = tx + 30*sin(0) = 100, sy = ty + 30*cos(0) = 130
+    assert abs(first_nav["parameters"]["x"] - 100.0) < 0.01
+    assert abs(first_nav["parameters"]["y"] - 130.0) < 0.01
+
+
+def test_response_plan_loiter_duration(planner):
+    plan = planner.plan(
+        "response",
+        "Loiter",
+        {
+            "target": {"x": 0, "y": 0, "z": 0},
+            "standoff_m": 20,
+            "loiter_seconds": 45,
+            "cruise_alt": 20,
+        },
+    )
+    hover = [t for t in plan if t["task_type"] == "hover"][0]
+    assert hover["parameters"]["seconds"] == 45
+
+
+def test_response_plan_all_actions(planner):
+    for action in ("observe", "follow", "warn", "contain"):
+        plan = planner.plan(
+            "response",
+            f"{action} test",
+            {
+                "response_action": action,
+                "target": {"x": 50, "y": 50, "z": 0},
+                "standoff_m": 25,
+                "loiter_seconds": 10,
+                "cruise_alt": 20,
+            },
+        )
+        types = [t["task_type"] for t in plan]
+        assert types == ["takeoff", "navigate", "navigate", "hover", "navigate", "land"]
