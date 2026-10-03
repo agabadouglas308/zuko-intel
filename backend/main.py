@@ -6,7 +6,7 @@ from backend.middleware.security_headers import SecurityHeadersMiddleware
 from backend.services.endpoint_rate_limiter import endpoint_rate_limiter
 
 from backend.database import engine, Base
-from backend.routes import health, missions, sandbox, agent, auth, approval, simulation, missions_new, audit
+from backend.routes import health, missions, sandbox, agent, auth, approval, simulation, missions_new, audit, perception
 from backend.config import settings
 
 # Import models so they are registered with Base
@@ -144,6 +144,7 @@ app.include_router(approval.router, tags=["Approval"])
 app.include_router(simulation.router, tags=["Simulation"])
 app.include_router(missions_new.router, tags=["Missions-v2"])
 app.include_router(audit.router, tags=["Audit"])
+app.include_router(perception.router, tags=["Perception"])
 
 
 @app.get("/")
