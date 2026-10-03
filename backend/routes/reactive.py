@@ -50,3 +50,10 @@ async def propose_response(
     except ReactiveMissionProposerError as e:
         raise HTTPException(400, str(e))
     return result
+
+
+@router.get("/reactive/status")
+async def watcher_status(current_user: User = Depends(get_current_user)):
+    """Report the state of the perception watcher."""
+    from backend.services.perception_watcher import perception_watcher
+    return perception_watcher.status()

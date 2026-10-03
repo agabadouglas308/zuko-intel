@@ -13,6 +13,7 @@ from backend.config import settings
 from backend import models
 from backend.services.simulation_service import simulation_manager
 from backend.services.recovery_service import recovery_service
+from backend.services.perception_watcher import perception_watcher
 from backend.services.mavlink_service import mavlink_service
 
 
@@ -34,15 +35,26 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"[startup] Mission recovery failed: {e}", flush=True)
 
+    # Launch the perception watcher
+    try:
+        await perception_watcher.start()
+        print("[startup] Perception watcher started", flush=True)
+    except Exception as e:
+        print(f"[startup] Perception watcher failed to start: {e}", flush=True)
+
     # Launch the simulation tick loop
     task = asyncio.create_task(simulation_manager.start_loop(tick_interval=0.1))
     try:
         yield
     finally:
-        # Shutdown — persist final state before stopping
+        # Shutdown
+        await perception_watcher.stop()
         simulation_manager.stop()
         task.cancel()
-        await mavlink_service.shutdown()
+        try:
+            await mavlink_service.shutdown()
+        except Exception:
+            pass
 
 
 # Verify the database schema is at the latest Alembic revision.
