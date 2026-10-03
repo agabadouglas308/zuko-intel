@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
 from backend.models import PerceptionEvent
+from backend.services.understanding_service import understanding_service
 
 
 # ---------------------------------------------------------------------------
@@ -106,6 +107,20 @@ class PerceptionService:
             vehicle_id=vehicle_id,
             created_by=created_by or "system",
         )
+        # Auto-classify using the Understanding service
+        try:
+            assessment = understanding_service.assess(event, context=None)
+            event.threat_level = assessment["threat_level"]
+            event.threat_score = assessment["threat_score"]
+            # Store the reasoning in details so the operator can see why
+            d = dict(event.details or {})
+            d["threat_reasons"] = assessment["reasons"]
+            d["requires_operator_attention"] = assessment["requires_operator_attention"]
+            event.details = d
+        except Exception:
+            # Understanding is best-effort at ingest time. It can be re-run later.
+            pass
+
         db.add(event)
         db.commit()
         db.refresh(event)

@@ -72,8 +72,11 @@ async def test_ingest_creates_event(client, admin_headers):
     assert body["object_class"] == "vehicle"
     assert body["confidence"] == 0.9
     assert body["status"] == "new"
-    assert body["threat_level"] == "unknown"
-    assert body["threat_score"] is None
+    # Understanding service auto-classifies at ingest time.
+    # For a vehicle with 0.9 confidence: +0.05 (vehicle) + 0.10 (high conf) = 0.15 -> benign
+    assert body["threat_level"] == "benign"
+    assert body["threat_score"] is not None
+    assert 0.0 <= body["threat_score"] <= 1.0
     assert body["position"]["lat"] == 51.5123
     assert body["motion"]["heading_deg"] == 90.0
     assert body["created_by"] == "test_admin"
