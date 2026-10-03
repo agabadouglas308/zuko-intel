@@ -1,0 +1,255 @@
+"""
+ReactiveMissionProposer — turns a perception event into a governed mission.
+
+Flow:
+    1. Fetch the PerceptionEvent.
+    2. Re-run the Understanding assessment with fresh context.
+    3. Evaluate the Digital ROE for the current policy.
+    4. If tier >= 2 (i.e. anything beyond observe/report), create a
+       `response` mission via the HTN planner and the existing mission
+       pipeline.
+    5. Emit a ReactiveMissionProposal record (in-memory, not persisted —
+       this is a returned object, not a DB row).
+
+Does NOT execute anything. Does NOT bypass PCS validation or approval.
+The mission it creates is subject to the normal governance pipeline.
+"""
+
+import logging
+import uuid
+from typing import Any, Dict, Optional
+
+from sqlalchemy.orm import Session
+
+from backend.models import (
+    MissionV2 as Mission,
+    MissionEventV2 as MissionEvent,
+    MissionState,
+    MissionType,
+    User,
+)
+from backend.services.perception_service import perception_service
+from backend.services.understanding_service import understanding_service
+from backend.services.reaction_policy_service import (
+    reaction_policy_service,
+    ReactionPolicyServiceError,
+)
+from src.mce.htn.mission_planner import MissionHTNPlanner
+from src.mce.pcs.mission_pcs import MissionPCS
+from src.governance.audit_logger import AuditLogger
+
+logger = logging.getLogger("reactive.proposer")
+
+
+class ReactiveMissionProposerError(Exception):
+    pass
+
+
+class ReactiveMissionProposer:
+    def __init__(self):
+        self.planner = MissionHTNPlanner()
+        self.pcs = MissionPCS()
+
+    def propose(
+        self,
+        db: Session,
+        event_id: str,
+        policy_name: str = "critical_infrastructure",
+        context: Optional[Dict[str, Any]] = None,
+        current_user: Optional[User] = None,
+        default_vehicle_id: Optional[str] = None,
+        default_standoff_m: float = 30.0,
+        default_loiter_s: int = 20,
+        default_cruise_alt: float = 25.0,
+    ) -> Dict[str, Any]:
+        """
+        Propose a governed response for a given perception event.
+
+        Returns a dict with:
+          - event_id
+          - assessment   (Understanding output)
+          - proposal     (ReactionPolicy output)
+          - mission      (mission dict, or None if tier < 2)
+          - requires_operator_attention (bool)
+          - reasons      (list of str)
+        """
+        ctx = context or {}
+
+        # 1. Fetch the event
+        event = perception_service.get(db, event_id)
+        if not event:
+            raise ReactiveMissionProposerError(f"Event {event_id} not found")
+
+        # 2. Assess
+        assessment = understanding_service.assess(event, context=ctx)
+
+        # 3. Evaluate policy
+        try:
+            proposal = reaction_policy_service.evaluate(
+                threat_level=assessment["threat_level"],
+                policy_name=policy_name,
+                context=ctx,
+            )
+        except ReactionPolicyServiceError as e:
+            raise ReactiveMissionProposerError(str(e))
+
+        # Persist the assessment back onto the event
+        perception_service.set_threat(
+            db, event.id,
+            assessment["threat_level"],
+            assessment["threat_score"],
+        )
+
+        # 4. If the proposal is tier 0 or 1, no mission is created
+        if proposal["tier"] < 2:
+            AuditLogger.log("REACTIVE_PROPOSAL_LOW_TIER", {
+                "event_id": event.id,
+                "tier": proposal["tier"],
+                "tier_name": proposal["tier_name"],
+            })
+            return {
+                "event_id": event.id,
+                "assessment": assessment,
+                "proposal": proposal,
+                "mission": None,
+                "requires_operator_attention": assessment["requires_operator_attention"],
+                "reasons": proposal["reasons"] + assessment["reasons"],
+            }
+
+        # 5. Tier >= 2: build a response mission
+        if not default_vehicle_id:
+            raise ReactiveMissionProposerError(
+                "default_vehicle_id is required for tier >= 2 responses"
+            )
+
+        # Determine the target position from the event
+        target = {
+            "x": float(event.local_x or 0.0),
+            "y": float(event.local_y or 0.0),
+            "z": float(event.local_z or 0.0),
+        }
+
+        params = {
+            "response_action": proposal["action"],
+            "target": target,
+            "standoff_m": default_standoff_m,
+            "loiter_seconds": default_loiter_s,
+            "cruise_alt": default_cruise_alt,
+            "approach_heading_deg": 0.0,
+        }
+
+        plan = self.planner.plan("response", f"Response to event {event.id}", params)
+
+        # PCS validation (existing pipeline — same as any other mission)
+        telemetry = self._vehicle_telemetry(default_vehicle_id)
+        constraints = {
+            "max_altitude": 120.0,
+            "geofence": {"min_x": -500, "max_x": 500, "min_y": -500, "max_y": 500},
+            "min_battery_reserve_pct": 20.0,
+            "battery_capacity_wh": 100.0,
+            "mission_type": "response",
+        }
+        pcs_result = self.pcs.validate_plan(plan, constraints, telemetry)
+
+        if not pcs_result["valid"]:
+            AuditLogger.log("REACTIVE_PROPOSAL_PCS_REJECTED", {
+                "event_id": event.id,
+                "violations": pcs_result["violations"],
+            })
+            return {
+                "event_id": event.id,
+                "assessment": assessment,
+                "proposal": proposal,
+                "mission": None,
+                "requires_operator_attention": True,
+                "reasons": proposal["reasons"] + assessment["reasons"] + pcs_result["violations"],
+                "pcs_result": pcs_result,
+            }
+
+        # Create the mission
+        mission_id = str(uuid.uuid4())
+        mission = Mission(
+            id=mission_id,
+            name=f"Response: {event.object_class} @ {event.sensor_id}",
+            mission_type=MissionType.RESPONSE,
+            objective=f"Respond to {event.object_class} detection from {event.sensor_id}",
+            state=MissionState.AWAITING_APPROVAL,
+            plan=plan,
+            constraints=constraints,
+            assigned_vehicles=[default_vehicle_id],
+            created_by=(current_user.username if current_user else "system"),
+        )
+        db.add(mission)
+        db.commit()
+        db.refresh(mission)
+
+        # Link the event to the mission
+        perception_service.link_to_mission(db, event.id, mission.id)
+
+        # Emit mission events for the timeline
+        db.add(MissionEvent(
+            mission_id=mission.id,
+            event_type="reactive_proposal",
+            actor="system",
+            details={
+                "perception_event_id": event.id,
+                "threat_level": assessment["threat_level"],
+                "threat_score": assessment["threat_score"],
+                "tier": proposal["tier"],
+                "tier_name": proposal["tier_name"],
+                "authority": proposal["authority"],
+                "standing_authorized": proposal["standing_authorized"],
+            },
+        ))
+        db.add(MissionEvent(
+            mission_id=mission.id,
+            event_type="plan_validated",
+            actor="system",
+            details=pcs_result,
+        ))
+        db.commit()
+
+        AuditLogger.log("REACTIVE_MISSION_PROPOSED", {
+            "event_id": event.id,
+            "mission_id": mission.id,
+            "tier": proposal["tier"],
+            "tier_name": proposal["tier_name"],
+        })
+
+        return {
+            "event_id": event.id,
+            "assessment": assessment,
+            "proposal": proposal,
+            "mission": {
+                "id": mission.id,
+                "name": mission.name,
+                "state": mission.state.value,
+                "mission_type": mission.mission_type.value,
+                "assigned_vehicles": mission.assigned_vehicles,
+                "task_count": len(plan),
+            },
+            "requires_operator_attention": True,
+            "reasons": proposal["reasons"] + assessment["reasons"],
+            "pcs_result": pcs_result,
+        }
+
+    # ------------------------------------------------------------------
+    def _vehicle_telemetry(self, vehicle_id: str) -> Dict[str, Any]:
+        """Fetch telemetry via the simulation manager. Safe if missing."""
+        try:
+            from backend.services.simulation_service import simulation_manager
+            v = simulation_manager.get_vehicle(vehicle_id)
+            if v:
+                return v.telemetry()
+        except Exception:
+            logger.exception("Telemetry fetch failed for %s", vehicle_id)
+        return {
+            "battery": 100.0,
+            "home": [0, 0, 0],
+            "position": {"x": 0, "y": 0, "z": 0},
+            "gps_ok": True,
+            "motor_ok": True,
+        }
+
+
+reactive_mission_proposer = ReactiveMissionProposer()
