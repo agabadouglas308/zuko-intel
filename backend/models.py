@@ -333,3 +333,37 @@ class DecisionRecord(Base):
     payload = Column(JSON, nullable=True)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+class PolicyTemplate(Base):
+    """A named Digital ROE policy — the identity, not the content.
+
+    The content lives in PolicyVersion rows. Reading the current policy
+    means reading the latest version. The full change history is
+    preserved so a policy at the time of an incident is always
+    recoverable.
+    """
+    __tablename__ = "policy_templates"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    name = Column(String(64), unique=True, nullable=False, index=True)
+    display_name = Column(String(128), nullable=False)
+    description = Column(Text, nullable=True)
+    active = Column(Integer, default=1)
+    current_version = Column(Integer, default=1, nullable=False)
+
+    created_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+
+class PolicyVersion(Base):
+    """A single version of a policy. Immutable once created."""
+    __tablename__ = "policy_versions"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    policy_id = Column(String(36), nullable=False, index=True)
+    version = Column(Integer, nullable=False)
+    config = Column(JSON, nullable=False)
+    reason = Column(Text, nullable=True)
+    created_by = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
