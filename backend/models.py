@@ -299,3 +299,37 @@ class PerceptionEvent(Base):
 
     # Audit
     created_by = Column(String(255), nullable=True)
+
+class DecisionRecord(Base):
+    """A single node in a decision chain.
+
+    Every consequential action the platform takes produces a series of
+    nodes sharing the same decision_id. Reading them in sequence gives
+    the full reasoning chain: perception -> assessment -> policy ->
+    plan -> pcs -> approval -> execution -> outcome.
+
+    This is the source of truth for the question a defence customer,
+    a regulator, or a court will ask: "Why did this happen?"
+    """
+    __tablename__ = "decision_records"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+
+    # Chain identity
+    decision_id = Column(String(36), nullable=False, index=True)
+    sequence = Column(Integer, nullable=False)
+
+    # Correlation
+    mission_id = Column(String(36), nullable=True, index=True)
+    perception_event_id = Column(String(36), nullable=True, index=True)
+
+    # Node metadata
+    node_type = Column(String(50), nullable=False, index=True)
+    timestamp = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    actor = Column(String(255), nullable=True)
+
+    # Content
+    summary = Column(Text, nullable=True)
+    payload = Column(JSON, nullable=True)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
