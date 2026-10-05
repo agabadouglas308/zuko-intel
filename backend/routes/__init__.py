@@ -11,3 +11,4 @@ from . import perception
 from . import reaction_policy
 from . import reactive
 from . import decision_audit
+from . import policy

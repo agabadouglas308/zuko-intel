@@ -46,9 +46,24 @@ from backend.routes.auth import get_password_hash  # noqa: E402
 # ---------------------------------------------------------------------------
 @pytest.fixture(scope="session", autouse=True)
 def _ensure_schema():
-    # Create tables (idempotent). The backend usually does this at import,
-    # but we guarantee it here for isolation.
+    # Create tables (idempotent).
     Base.metadata.create_all(bind=engine)
+
+    # Seed built-in policies so tests that expect them pass. This mirrors
+    # what the FastAPI lifespan does in production.
+    try:
+        from backend.database import SessionLocal
+        from backend.services.policy_service import policy_service
+        db = SessionLocal()
+        try:
+            policy_service.seed_from_defaults(db)
+        finally:
+            db.close()
+    except Exception:
+        # Non-fatal: individual tests that need policies will fail with a
+        # clear message if seeding did not run.
+        pass
+
     yield
 
 

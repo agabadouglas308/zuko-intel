@@ -154,7 +154,19 @@ class ReactionPolicyService:
         if custom_policy is not None:
             policy = custom_policy
         else:
-            policy = DEFAULT_POLICIES.get(policy_name)
+            policy = None
+            try:
+                from backend.database import SessionLocal
+                from backend.services.policy_service import policy_service
+                db = SessionLocal()
+                try:
+                    policy = policy_service.get_current(db, policy_name)
+                finally:
+                    db.close()
+            except Exception:
+                policy = None
+            if not policy:
+                policy = DEFAULT_POLICIES.get(policy_name)
             if not policy:
                 raise ReactionPolicyServiceError(
                     f"Unknown policy '{policy_name}'. "

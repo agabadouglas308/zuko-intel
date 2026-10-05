@@ -6,7 +6,7 @@ from backend.middleware.security_headers import SecurityHeadersMiddleware
 from backend.services.endpoint_rate_limiter import endpoint_rate_limiter
 
 from backend.database import engine, Base
-from backend.routes import health, missions, sandbox, agent, auth, approval, simulation, missions_new, audit, perception, reaction_policy, reactive, decision_audit
+from backend.routes import health, missions, sandbox, agent, auth, approval, simulation, missions_new, audit, perception, reaction_policy, reactive, decision_audit, policy
 from backend.config import settings
 
 # Import models so they are registered with Base
@@ -25,6 +25,19 @@ async def lifespan(app: FastAPI):
         print(f"[startup] Rehydrated {count} vehicles from DB", flush=True)
     except Exception as e:
         print(f"[startup] Vehicle rehydration failed: {e}", flush=True)
+
+    # Startup: seed built-in policies (idempotent)
+    try:
+        from backend.services.policy_service import policy_service
+        from backend.database import SessionLocal
+        db = SessionLocal()
+        try:
+            created = policy_service.seed_from_defaults(db)
+            print(f"[startup] Seeded {created} new policies", flush=True)
+        finally:
+            db.close()
+    except Exception as e:
+        print(f"[startup] Policy seeding failed: {e}", flush=True)
 
     # Startup: recover orphaned missions left behind by a prior crash
     try:
@@ -160,6 +173,7 @@ app.include_router(perception.router, tags=["Perception"])
 app.include_router(reaction_policy.router, tags=["Reaction Policy"])
 app.include_router(reactive.router, tags=["Reactive Planning"])
 app.include_router(decision_audit.router, tags=["Decision Audit"])
+app.include_router(policy.router, tags=["Policy"])
 
 
 @app.get("/")
