@@ -9,6 +9,8 @@ import MissionNew from './pages/MissionNew'
 import MissionDebrief from './pages/MissionDebrief'
 import DecisionChains from './pages/DecisionChains'
 import DecisionDebrief from './pages/DecisionDebrief'
+import PoliciesList from './pages/PoliciesList'
+import PolicyDetail from './pages/PolicyDetail'
 import Vehicles from './pages/Vehicles'
 
 function Protected({ children }: { children: React.ReactNode }) {
@@ -33,6 +35,8 @@ export default function App() {
             <Route path="/vehicles" element={<Vehicles />} />
             <Route path="/decision-audit" element={<DecisionChains />} />
             <Route path="/decision-audit/:decisionId" element={<DecisionDebrief />} />
+            <Route path="/policies" element={<PoliciesList />} />
+            <Route path="/policies/:name" element={<PolicyDetail />} />
           </Route>
         </Routes>
       </BrowserRouter>
