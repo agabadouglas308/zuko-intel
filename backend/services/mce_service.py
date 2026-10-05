@@ -21,6 +21,11 @@ from backend.models import (
 )
 from src.mce.pcs.mission_pcs import MissionPCS
 from backend.services.failsafe_service import failsafe_service
+from backend.services.decision_audit_service import (
+    decision_audit_service,
+    NODE_EXECUTION,
+    NODE_OUTCOME,
+)
 from backend.services.allocation_service import allocation_service
 from src.mce.llm.advisor import MissionAdvisor
 from src.governance.audit_logger import AuditLogger
@@ -167,6 +172,23 @@ class MCEService:
                 "multi_vehicle": len(vehicle_ids) > 1,
             })
 
+            # Append an execution node to the mission's decision chain
+            try:
+                chains = decision_audit_service.list_chains(
+                    db=db, mission_id=mission_id, limit=5,
+                )
+                for chain in chains["items"]:
+                    if not decision_audit_service.is_closed(db, chain["decision_id"]):
+                        decision_audit_service.append_node(
+                            db=db,
+                            decision_id=chain["decision_id"],
+                            node_type=NODE_EXECUTION,
+                            summary=f"MCE dispatched to {vehicle_ids}",
+                            payload={"vehicle_ids": vehicle_ids},
+                        )
+            except Exception:
+                logger.exception("Failed to append execution node")
+
             mission.state = MissionState.EXECUTING
             mission.started_at = datetime.utcnow()
             db.commit()
@@ -237,6 +259,21 @@ class MCEService:
             db.commit()
             self._log_event(db, mission_id, "mission_completed", "system", {})
             AuditLogger.log("MISSION_COMPLETED", {"mission_id": mission_id})
+
+            try:
+                chains = decision_audit_service.list_chains(
+                    db=db, mission_id=mission_id, limit=5,
+                )
+                for chain in chains["items"]:
+                    if not decision_audit_service.is_closed(db, chain["decision_id"]):
+                        decision_audit_service.close_chain(
+                            db=db,
+                            decision_id=chain["decision_id"],
+                            summary="Mission completed",
+                            payload={"mission_id": mission_id},
+                        )
+            except Exception:
+                logger.exception("Failed to close decision chain on completion")
 
         except Exception as e:
             logger.exception("MCE error on mission %s", mission_id)
@@ -632,6 +669,21 @@ class MCEService:
         db.commit()
         self._log_event(db, mission.id, "mission_failed", "system", {"reason": reason})
         AuditLogger.log("MISSION_FAILED", {"mission_id": mission.id, "reason": reason})
+
+        try:
+            chains = decision_audit_service.list_chains(
+                db=db, mission_id=mission.id, limit=5,
+            )
+            for chain in chains["items"]:
+                if not decision_audit_service.is_closed(db, chain["decision_id"]):
+                    decision_audit_service.close_chain(
+                        db=db,
+                        decision_id=chain["decision_id"],
+                        summary=f"Mission failed: {reason}",
+                        payload={"reason": reason},
+                    )
+        except Exception:
+            logger.exception("Failed to close chain on failure")
 
 
     # ------------------------------------------------------------------

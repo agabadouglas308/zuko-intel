@@ -19,6 +19,10 @@ from backend.services.weather_service import weather_service
 from backend.services.airspace_service import airspace_service
 from backend.services.solar_service import solar_service
 from backend.services.mission_policy_service import mission_policy_service
+from backend.services.decision_audit_service import (
+    decision_audit_service,
+    NODE_APPROVAL,
+)
 from backend.services.geo_service import geo_service
 from src.mce.htn.mission_planner import MissionHTNPlanner
 from src.mce.pcs.mission_pcs import MissionPCS
@@ -354,6 +358,26 @@ async def approve_mission(
         details={"approval_request_id": linked.request_id if linked else None},
     ))
     db.commit()
+
+    # Append an approval node to any decision chain that is linked to
+    # this mission. Fail-soft: if there is no chain, nothing happens.
+    try:
+        chains = decision_audit_service.list_chains(
+            db=db, mission_id=mission.id, limit=5,
+        )
+        for chain in chains["items"]:
+            if not decision_audit_service.is_closed(db, chain["decision_id"]):
+                decision_audit_service.append_node(
+                    db=db,
+                    decision_id=chain["decision_id"],
+                    node_type=NODE_APPROVAL,
+                    summary=f"Approved by {current_user.username}",
+                    payload={"approver": current_user.username,
+                             "approval_request_id": linked.request_id if linked else None},
+                    actor=current_user.username,
+                )
+    except Exception:
+        logger.exception("Failed to append approval node")
 
     AuditLogger.log("MISSION_APPROVED", {
         "mission_id": mission.id,

@@ -34,6 +34,15 @@ from backend.services.reaction_policy_service import (
     reaction_policy_service,
     ReactionPolicyServiceError,
 )
+from backend.services.decision_audit_service import (
+    decision_audit_service,
+    NODE_PERCEPTION,
+    NODE_ASSESSMENT,
+    NODE_POLICY,
+    NODE_PLAN,
+    NODE_PCS,
+    NODE_OUTCOME,
+)
 from src.mce.htn.mission_planner import MissionHTNPlanner
 from src.mce.pcs.mission_pcs import MissionPCS
 from src.governance.audit_logger import AuditLogger
@@ -100,6 +109,40 @@ class ReactiveMissionProposer:
             assessment["threat_score"],
         )
 
+        # Start a decision audit chain for this response
+        try:
+            first = decision_audit_service.start_chain(
+                db=db,
+                node_type=NODE_PERCEPTION,
+                summary=f"Detection: {event.object_class} from {event.sensor_id}",
+                payload={
+                    "sensor_id": event.sensor_id,
+                    "sensor_type": event.sensor_type,
+                    "object_class": event.object_class,
+                    "confidence": event.confidence,
+                },
+                perception_event_id=event.id,
+            )
+            decision_id = first.decision_id
+        except Exception:
+            logger.exception("Failed to start decision chain")
+            decision_id = None
+
+        if decision_id:
+            try:
+                decision_audit_service.append_node(
+                    db=db, decision_id=decision_id, node_type=NODE_ASSESSMENT,
+                    summary=f"Assessed {assessment['threat_level']} ({assessment['threat_score']})",
+                    payload=assessment,
+                )
+                decision_audit_service.append_node(
+                    db=db, decision_id=decision_id, node_type=NODE_POLICY,
+                    summary=f"Policy '{proposal['policy_name']}' -> tier {proposal['tier']} ({proposal['tier_name']})",
+                    payload=proposal,
+                )
+            except Exception:
+                logger.exception("Failed to append assessment/policy nodes")
+
         # 4. If the proposal is tier 0 or 1, no mission is created
         if proposal["tier"] < 2:
             AuditLogger.log("REACTIVE_PROPOSAL_LOW_TIER", {
@@ -140,6 +183,16 @@ class ReactiveMissionProposer:
 
         plan = self.planner.plan("response", f"Response to event {event.id}", params)
 
+        if decision_id:
+            try:
+                decision_audit_service.append_node(
+                    db=db, decision_id=decision_id, node_type=NODE_PLAN,
+                    summary=f"HTN planned {len(plan)} tasks",
+                    payload={"task_count": len(plan)},
+                )
+            except Exception:
+                logger.exception("Failed to append plan node")
+
         # PCS validation (existing pipeline — same as any other mission)
         telemetry = self._vehicle_telemetry(default_vehicle_id)
         constraints = {
@@ -151,11 +204,30 @@ class ReactiveMissionProposer:
         }
         pcs_result = self.pcs.validate_plan(plan, constraints, telemetry)
 
+        if decision_id:
+            try:
+                decision_audit_service.append_node(
+                    db=db, decision_id=decision_id, node_type=NODE_PCS,
+                    summary=("PCS validated" if pcs_result["valid"] else "PCS rejected"),
+                    payload=pcs_result,
+                )
+            except Exception:
+                logger.exception("Failed to append pcs node")
+
         if not pcs_result["valid"]:
             AuditLogger.log("REACTIVE_PROPOSAL_PCS_REJECTED", {
                 "event_id": event.id,
                 "violations": pcs_result["violations"],
             })
+            if decision_id:
+                try:
+                    decision_audit_service.close_chain(
+                        db=db, decision_id=decision_id,
+                        summary="PCS rejected the plan",
+                        payload={"violations": pcs_result["violations"]},
+                    )
+                except Exception:
+                    logger.exception("Failed to close chain on PCS rejection")
             return {
                 "event_id": event.id,
                 "assessment": assessment,
@@ -185,6 +257,16 @@ class ReactiveMissionProposer:
 
         # Link the event to the mission
         perception_service.link_to_mission(db, event.id, mission.id)
+
+        # Update the decision chain with the mission_id
+        if decision_id:
+            try:
+                for node in decision_audit_service.get_chain(db, decision_id):
+                    if node.mission_id is None:
+                        node.mission_id = mission.id
+                db.commit()
+            except Exception:
+                logger.exception("Failed to link chain to mission")
 
         # Emit mission events for the timeline
         db.add(MissionEvent(
