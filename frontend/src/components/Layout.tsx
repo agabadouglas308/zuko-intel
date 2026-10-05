@@ -1,11 +1,12 @@
 import { NavLink, Outlet, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth'
-import { LayoutDashboard, Target, Plane, LogOut } from 'lucide-react'
+import { LayoutDashboard, Target, Plane, ScrollText, LogOut } from 'lucide-react'
 
 const navItems = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/missions', label: 'Missions', icon: Target },
   { to: '/vehicles', label: 'Vehicles', icon: Plane },
+  { to: '/decision-audit', label: 'Decision Audit', icon: ScrollText },
 ]
 
 export default function Layout() {
