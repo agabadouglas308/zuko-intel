@@ -45,6 +45,7 @@ from backend.services.decision_audit_service import (
 )
 from src.mce.htn.mission_planner import MissionHTNPlanner
 from src.mce.pcs.mission_pcs import MissionPCS
+from src.capability.profile import CapabilityProfile
 from src.governance.audit_logger import AuditLogger
 
 logger = logging.getLogger("reactive.proposer")
@@ -202,7 +203,21 @@ class ReactiveMissionProposer:
             "battery_capacity_wh": 100.0,
             "mission_type": "response",
         }
-        pcs_result = self.pcs.validate_plan(plan, constraints, telemetry)
+        # Load the assigned vehicle's capability profile
+        capability_profile = None
+        try:
+            from backend.services.simulation_service import simulation_manager
+            v = simulation_manager.get_vehicle(default_vehicle_id)
+            if v is not None:
+                capability_profile = CapabilityProfile.from_dict(
+                    getattr(v, "capabilities", None) or {}
+                )
+        except Exception:
+            capability_profile = None
+
+        pcs_result = self.pcs.validate_plan(
+            plan, constraints, telemetry, capability_profile=capability_profile
+        )
 
         if decision_id:
             try:

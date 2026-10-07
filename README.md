@@ -477,7 +477,6 @@ ZukoIntel treats governance as the primary layer, not a bolt-on.
 ## Status
 
 The software platform is **functional and tested end-to-end** on a simulated vehicle. Robotics and hardware stages are deferred until access to appropriate compute and physical hardware is available.
-
 This is not a weapons system. It is a governance and mission-management layer. Autonomous targeting and weapon engagement are explicitly out of scope.
 
 ---

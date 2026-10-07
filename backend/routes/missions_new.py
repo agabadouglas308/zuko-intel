@@ -26,6 +26,7 @@ from backend.services.decision_audit_service import (
 from backend.services.geo_service import geo_service
 from src.mce.htn.mission_planner import MissionHTNPlanner
 from src.mce.pcs.mission_pcs import MissionPCS
+from src.capability.profile import CapabilityProfile
 from src.mce.llm.advisor import MissionAdvisor
 from src.governance.audit_logger import AuditLogger
 
@@ -144,6 +145,18 @@ async def create_mission(
         "battery_capacity_wh": 100.0,
     }
 
+    # Load the assigned vehicle's capability profile so the PCS can
+    # reject infeasible tasks at plan time (fixed-wing cannot hover,
+    # tower cannot navigate).
+    capability_profile = None
+    try:
+        primary_vehicle = simulation_manager.get_vehicle(vehicle_ids[0])
+        if primary_vehicle is not None:
+            raw_caps = getattr(primary_vehicle, "capabilities", None) or {}
+            capability_profile = CapabilityProfile.from_dict(raw_caps)
+    except Exception:
+        capability_profile = None
+
     # Attach current weather so the PCS can enforce wind/visibility limits
     try:
         constraints["weather"] = await weather_service.get()
@@ -173,7 +186,7 @@ async def create_mission(
     except Exception:
         pass
 
-    pcs_result = pcs.validate_plan(plan, constraints, telemetry)
+    pcs_result = pcs.validate_plan(plan, constraints, telemetry, capability_profile=capability_profile)
 
     # 5. Evaluate mission policy (risk + approval requirement)
     policy_result = mission_policy_service.evaluate(

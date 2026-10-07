@@ -20,6 +20,9 @@ Default weights (sum = 1.0):
 import math
 from typing import Dict, Any, List, Optional
 
+from src.capability.profile import CapabilityProfile
+from src.capability.translator import command_translator, TranslationError
+
 
 class AllocationService:
     # Default weights
@@ -158,6 +161,19 @@ class AllocationService:
         """Score a task against a vehicle's current projected state. Higher = better."""
         ttype = task.get("task_type")
         params = task.get("parameters", {}) or {}
+
+        # Capability gate: if the task is not translatable for this
+        # vehicle class, hard-reject with score 0.
+        raw_cap = (s.get("vehicle") or {}).get("capabilities") or {}
+        try:
+            profile = CapabilityProfile.from_dict(raw_cap)
+            command_translator.translate(task, profile)
+        except TranslationError:
+            return 0.0
+        except Exception:
+            # If the capability profile is malformed, do not hard-reject;
+            # fall through to the normal scoring.
+            pass
 
         # Takeoff/land have no positional target — treat as cheap, always eligible
         if ttype in ("takeoff", "land"):

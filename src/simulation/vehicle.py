@@ -41,10 +41,22 @@ class VehicleSimulator:
 
         # Fleet capabilities — assigned at creation, persisted to DB
         self.capabilities = {
-            "mission_types": ["inspect", "patrol", "search", "deliver"],
+            "mobility": "quadcopter",
+            "has_altitude_control": True,
+            "has_heading_control": True,
+            "can_hover": True,
+            "mission_types": ["inspect", "patrol", "search", "deliver",
+                              "perimeter", "grid_scan", "waypoint_list",
+                              "survey", "response"],
+            "max_horizontal_mps": 15.0,
+            "max_climb_mps": 4.0,
+            "max_turn_rate_dps": 120.0,
             "max_flight_time_s": 1200,
             "max_payload_kg": 0.5,
             "battery_capacity_wh": 100.0,
+            "sensors": ["camera", "gps", "imu"],
+            "actuators": ["light", "speaker"],
+            "health_signals": ["gps", "imu", "motor", "battery"],
         }
 
         # Filtered estimate state (persists across ticks)

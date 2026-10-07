@@ -12,6 +12,8 @@ Runs pre-flight (before approval) and in-flight (every tick).
 import math
 from typing import Dict, Any, List, Optional
 
+from src.capability.translator import command_translator, TranslationError
+
 
 class MissionPCS:
     # Conservative energy model: Wh per meter of horizontal travel,
@@ -31,6 +33,7 @@ class MissionPCS:
         plan: List[Dict[str, Any]],
         constraints: Dict[str, Any],
         vehicle_telemetry: Dict[str, Any],
+        capability_profile: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
         Validate a full task plan before execution.
@@ -122,6 +125,21 @@ class MissionPCS:
                 violations.append(
                     f"Visibility {vis:.0f} m below minimum {min_vis:.0f} m"
                 )
+
+        # 5b. Capability translation check
+        # If a capability profile is provided, verify every task is
+        # translatable for this vehicle. A fixed-wing cannot hover;
+        # a tower cannot navigate. These are hard rejections.
+        if capability_profile is not None:
+            for task in plan:
+                try:
+                    command_translator.translate(task, capability_profile)
+                except TranslationError as e:
+                    violations.append(
+                        f"Task {task.get('order_index', '?')} "
+                        f"({task.get('task_type')}) infeasible for "
+                        f"{capability_profile.mobility}: {e}"
+                    )
 
         # 6. Airspace constraints (airports, restricted zones)
         airspace = constraints.get("airspace")

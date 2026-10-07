@@ -108,10 +108,21 @@ class CapabilityProfile:
     # ------------------------------------------------------------------
     @classmethod
     def from_dict(cls, data: Optional[Dict[str, Any]]) -> "CapabilityProfile":
+        # If no data at all, default to a permissive quadcopter. This
+        # matches the registry's fallback behavior and prevents legacy
+        # vehicles (which predate Layer 2) from being hard-rejected by
+        # the capability gate.
         if not data:
-            return cls()
+            profile = cls()
+            profile.mobility = MobilityType.QUADCOPTER.value
+            profile.has_altitude_control = True
+            profile.can_hover = True
+            profile.commands = [c.value for c in MOBILITY_DEFAULT_COMMANDS[MobilityType.QUADCOPTER]]
+            return profile
+
         profile = cls()
-        profile.mobility = data.get("mobility", profile.mobility)
+        # If mobility is missing, default to quadcopter (permissive).
+        profile.mobility = data.get("mobility", MobilityType.QUADCOPTER.value)
         profile.has_altitude_control = bool(data.get("has_altitude_control", profile.has_altitude_control))
         profile.has_heading_control = bool(data.get("has_heading_control", profile.has_heading_control))
         profile.can_hover = bool(data.get("can_hover", profile.can_hover))
