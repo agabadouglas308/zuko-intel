@@ -34,7 +34,9 @@ class CommandPrimitive(str, Enum):
     TAKEOFF = "takeoff"
     NAVIGATE = "navigate"
     HOVER = "hover"
+    LOITER = "loiter"
     LAND = "land"
+    STOP = "stop"
     RTL = "rtl"
     ABORT = "abort"
     WARN = "warn"
@@ -56,16 +58,20 @@ MOBILITY_DEFAULT_COMMANDS: Dict[MobilityType, List[CommandPrimitive]] = {
     ],
     MobilityType.FIXED_WING: [
         CommandPrimitive.TAKEOFF, CommandPrimitive.NAVIGATE,
+        CommandPrimitive.LOITER,
+        CommandPrimitive.LAND,
         CommandPrimitive.RTL, CommandPrimitive.ABORT,
         CommandPrimitive.OBSERVE,
     ],
     MobilityType.ROVER: [
-        CommandPrimitive.NAVIGATE, CommandPrimitive.RTL,
+        CommandPrimitive.NAVIGATE, CommandPrimitive.STOP,
+        CommandPrimitive.RTL,
         CommandPrimitive.ABORT, CommandPrimitive.WARN,
         CommandPrimitive.CONTAIN, CommandPrimitive.OBSERVE,
     ],
     MobilityType.MARITIME: [
-        CommandPrimitive.NAVIGATE, CommandPrimitive.RTL,
+        CommandPrimitive.NAVIGATE, CommandPrimitive.STOP,
+        CommandPrimitive.RTL,
         CommandPrimitive.ABORT, CommandPrimitive.WARN,
         CommandPrimitive.OBSERVE,
     ],
