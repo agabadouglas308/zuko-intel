@@ -1,4 +1,5 @@
 from src.simulation.sensors import SensorSuite
+from src.simulation.ekf import ExtendedKalmanFilter, EKFConfig
 import time
 import math
 from typing import Optional, Dict, Any, List
@@ -38,6 +39,21 @@ class VehicleSimulator:
         import hashlib as _hashlib
         _seed = int(_hashlib.md5(self.vehicle_id.encode()).hexdigest()[:8], 16)
         self.sensors = SensorSuite(self.vehicle_id, seed=_seed)
+
+        # Extended Kalman Filter for state estimation.
+        # Initial covariance is seeded from the sensor suite's actual
+        # noise parameters so the filter's confidence matches reality.
+        self.ekf = ExtendedKalmanFilter(
+            config=EKFConfig(
+                r_gps_horizontal=float(SensorSuite.GPS_NOISE_M),
+                r_gps_vertical=float(SensorSuite.GPS_VERTICAL_NOISE_M),
+                r_baro=float(SensorSuite.BARO_NOISE_M),
+                r_compass=float(SensorSuite.COMPASS_NOISE_DEG),
+            ),
+            initial_position=(self.position[0], self.position[1], self.position[2]),
+            initial_velocity=(0.0, 0.0, 0.0),
+            initial_heading=self.heading,
+        )
 
         # Fleet capabilities — assigned at creation, persisted to DB
         self.capabilities = {
@@ -81,6 +97,9 @@ class VehicleSimulator:
 
         # Advance sensor bias random-walks
         self.sensors.tick(dt)
+
+        # Advance the EKF prediction step using the last known velocity
+        self.ekf.predict(dt)
 
         # 0. Weather effects
         cold_factor = 1.0
@@ -220,6 +239,13 @@ class VehicleSimulator:
             self.target = None
             self.gps_ok = True
             self.motor_ok = True
+            # Reset the EKF to the vehicle's home state
+            if hasattr(self, "ekf"):
+                self.ekf.reset(
+                    position=(self.home[0], self.home[1], self.home[2]),
+                    velocity=(0.0, 0.0, 0.0),
+                    heading=0.0,
+                )
             return {"ok": True, "status": self.status}
 
         return {"ok": False, "error": f"Unknown command: {cmd}"}
@@ -274,43 +300,33 @@ class VehicleSimulator:
 
     def estimated_state(self):
         """
-        Fuse noisy sensor samples into a best-guess state.
+        Fuse noisy sensor samples into a best-guess state using the EKF.
 
-        This is a simple low-pass filter — good enough to demonstrate
-        the Sim2Real gap without pulling in a full Kalman implementation.
+        Each update step is skipped when its sensor is unavailable, so
+        the filter naturally dead-reckons through failures. The
+        covariance grows while a sensor is missing and shrinks when
+        it returns.
+
+        The return shape is identical to the previous low-pass version,
+        with three additions:
+          - position_uncertainty_m: 1-sigma horizontal error
+          - altitude_uncertainty_m: 1-sigma vertical error
+          - heading_uncertainty_deg: 1-sigma heading error
         """
         readings = self.sensor_readings()
         gps = readings["gps"]
         baro = readings["barometer"]
         compass = readings["compass"]
 
-        alpha = 0.4  # weight of new samples
+        if gps is not None:
+            self.ekf.update_gps(gps["x"], gps["y"], gps["z"])
+        if baro is not None:
+            self.ekf.update_baro(baro["altitude_m"])
+        if compass is not None:
+            self.ekf.update_compass(compass["heading_deg"])
 
-        # Horizontal: blend GPS with previous estimate
-        if gps and self._prev_estimate:
-            ex = alpha * gps["x"] + (1 - alpha) * self._prev_estimate[0]
-            ey = alpha * gps["y"] + (1 - alpha) * self._prev_estimate[1]
-        elif gps:
-            ex, ey = gps["x"], gps["y"]
-        elif self._prev_estimate:
-            ex, ey = self._prev_estimate[0], self._prev_estimate[1]
-        else:
-            ex, ey = self.position[0], self.position[1]
-
-        # Vertical: prefer barometer (more precise than GPS z)
-        if baro:
-            ez = baro["altitude_m"]
-        elif gps:
-            ez = gps["z"]
-        elif self._prev_estimate:
-            ez = self._prev_estimate[2]
-        else:
-            ez = self.position[2]
-
-        # Heading: compass if available
-        eh = compass["heading_deg"] if compass else self.heading
-
-        self._prev_estimate = [ex, ey, ez]
+        ex, ey, ez = self.ekf.position
+        eh = self.ekf.heading
 
         return {
             "position": {"x": round(ex, 3), "y": round(ey, 3), "z": round(ez, 3)},
@@ -320,8 +336,10 @@ class VehicleSimulator:
                 "baro": baro is not None,
                 "compass": compass is not None,
             },
+            "position_uncertainty_m": round(self.ekf.position_uncertainty_m, 3),
+            "altitude_uncertainty_m": round(self.ekf.altitude_uncertainty_m, 3),
+            "heading_uncertainty_deg": round(self.ekf.heading_uncertainty_deg, 3),
         }
-
     def set_sensor_failure(self, mode: str, enable: bool = True):
         return self.sensors.set_failure(mode, enable)
 
