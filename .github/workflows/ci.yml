@@ -25,24 +25,48 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential
 
-      - name: Install Python dependencies
+      - name: Install CPU-only torch
+        # Must run before requirements.txt, otherwise pip pulls the full
+        # CUDA stack (~2.5 GB) via ultralytics and hits disk quota on
+        # GitHub runners.
         run: |
           python -m pip install --upgrade pip
+          pip install torch torchvision \
+            --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Install Python dependencies
+        run: |
           pip install -r requirements.txt
           pip install pytest pytest-asyncio httpx
+
+      - name: Verify OpenCV is 4.x and classical detectors are available
+        # OpenCV 5.x removed CascadeClassifier and HOGDescriptor from the
+        # top-level cv2 namespace. If pip ever resolves to 5.x here, fail
+        # loudly on this step instead of five cryptic test errors later.
+        run: |
+          python - <<'PY'
+          import cv2
+          major = int(cv2.__version__.split(".")[0])
+          assert major < 5, f"OpenCV {cv2.__version__} — 5.x is not supported"
+          assert hasattr(cv2, "CascadeClassifier"), "CascadeClassifier missing"
+          assert hasattr(cv2, "HOGDescriptor"), "HOGDescriptor missing"
+          print(f"OpenCV {cv2.__version__} — OK")
+          PY
 
       - name: Compile-check all Python sources
         run: |
           python -m compileall backend src
 
-      - name: Run test suite
+      - name: Run test suite (fast only)
+        # -m "not slow" skips YOLO inference tests, which download model
+        # weights and take minutes. Those are still available locally.
         env:
           DATABASE_URL: sqlite:////tmp/zuko_ci.db
           SECRET_KEY: ci-test-secret-do-not-use
           GROQ_API_KEY: ci-dummy-key
           SKIP_SCHEMA_CHECK: "1"
         run: |
-          pytest -q
+          pytest -q -m "not slow"
 
   frontend-typecheck:
     name: Frontend type-check (Node 20)
