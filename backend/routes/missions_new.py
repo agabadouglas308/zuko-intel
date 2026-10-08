@@ -722,6 +722,27 @@ async def deny_mission(
 
     AuditLogger.log("MISSION_DENIED", {"mission_id": mission.id, "reason": body.reason})
 
+    # Close any open decision chains with the deny outcome
+    try:
+        chains = decision_audit_service.list_chains(
+            db=db, mission_id=mission.id, limit=5,
+        )
+        for chain in chains["items"]:
+            if not decision_audit_service.is_closed(db, chain["decision_id"]):
+                decision_audit_service.close_chain(
+                    db=db,
+                    decision_id=chain["decision_id"],
+                    summary=f"Mission denied: {body.reason}",
+                    payload={
+                        "final_state": "aborted",
+                        "denied_by": current_user.username,
+                        "reason": body.reason,
+                    },
+                    actor=current_user.username,
+                )
+    except Exception:
+        logger.exception("Failed to close decision chain on deny")
+
     return {"ok": True, "state": mission.state.value}
 
 # ---------------------------------------------------------------------------

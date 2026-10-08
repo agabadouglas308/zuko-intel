@@ -243,8 +243,16 @@ class MCEService:
             if self._aborted.get(mission_id):
                 mission.state = MissionState.ABORTED
                 mission.completed_at = datetime.utcnow()
+                mission.error_message = "Aborted by operator"
                 db.commit()
                 self._log_event(db, mission_id, "mission_aborted", "system", {})
+                # Close any open decision chains with the abort outcome
+                self._close_decision_chains(
+                    db=db,
+                    mission_id=mission_id,
+                    summary="Mission aborted by operator",
+                    payload={"final_state": "aborted", "aborted_by": "operator"},
+                )
                 # Send abort to all vehicles
                 for vid in vehicle_ids:
                     await self._send_vehicle_command(vid, "abort", {}, token)
@@ -260,20 +268,12 @@ class MCEService:
             self._log_event(db, mission_id, "mission_completed", "system", {})
             AuditLogger.log("MISSION_COMPLETED", {"mission_id": mission_id})
 
-            try:
-                chains = decision_audit_service.list_chains(
-                    db=db, mission_id=mission_id, limit=5,
-                )
-                for chain in chains["items"]:
-                    if not decision_audit_service.is_closed(db, chain["decision_id"]):
-                        decision_audit_service.close_chain(
-                            db=db,
-                            decision_id=chain["decision_id"],
-                            summary="Mission completed",
-                            payload={"mission_id": mission_id},
-                        )
-            except Exception:
-                logger.exception("Failed to close decision chain on completion")
+            self._close_decision_chains(
+                db=db,
+                mission_id=mission_id,
+                summary="Mission completed",
+                payload={"mission_id": mission_id, "final_state": "completed"},
+            )
 
         except Exception as e:
             logger.exception("MCE error on mission %s", mission_id)
@@ -662,6 +662,37 @@ class MCEService:
         db.add(evt)
         db.commit()
 
+
+    def _close_decision_chains(
+        self,
+        db: Session,
+        mission_id: str,
+        summary: str,
+        payload: dict = None,
+    ) -> None:
+        """
+        Close any open decision chains for this mission.
+
+        Idempotent: if a chain is already closed, it is skipped. This
+        means the helper can be safely called from multiple terminal
+        paths without double-closing.
+        """
+        try:
+            chains = decision_audit_service.list_chains(
+                db=db, mission_id=mission_id, limit=5,
+            )
+            for chain in chains["items"]:
+                if not decision_audit_service.is_closed(db, chain["decision_id"]):
+                    decision_audit_service.close_chain(
+                        db=db,
+                        decision_id=chain["decision_id"],
+                        summary=summary,
+                        payload=payload or {"mission_id": mission_id},
+                    )
+        except Exception:
+            logger.exception(
+                "Failed to close decision chain for mission %s", mission_id
+            )
     def _fail_mission(self, db: Session, mission: Mission, reason: str):
         mission.state = MissionState.FAILED
         mission.error_message = reason
@@ -670,20 +701,12 @@ class MCEService:
         self._log_event(db, mission.id, "mission_failed", "system", {"reason": reason})
         AuditLogger.log("MISSION_FAILED", {"mission_id": mission.id, "reason": reason})
 
-        try:
-            chains = decision_audit_service.list_chains(
-                db=db, mission_id=mission.id, limit=5,
-            )
-            for chain in chains["items"]:
-                if not decision_audit_service.is_closed(db, chain["decision_id"]):
-                    decision_audit_service.close_chain(
-                        db=db,
-                        decision_id=chain["decision_id"],
-                        summary=f"Mission failed: {reason}",
-                        payload={"reason": reason},
-                    )
-        except Exception:
-            logger.exception("Failed to close chain on failure")
+        self._close_decision_chains(
+            db=db,
+            mission_id=mission.id,
+            summary=f"Mission failed: {reason}",
+            payload={"reason": reason, "final_state": "failed"},
+        )
 
 
     # ------------------------------------------------------------------
@@ -731,6 +754,18 @@ class MCEService:
             db.commit()
             result["new_state"] = "aborted"
             AuditLogger.log("MISSION_ABORTED", {"mission_id": mission_id})
+
+            # Close any open decision chains with the abort outcome
+            self._close_decision_chains(
+                db=db,
+                mission_id=mission_id,
+                summary="Mission aborted by operator (external API)",
+                payload={
+                    "final_state": "aborted",
+                    "aborted_by": "operator",
+                    "previous_state": result["previous_state"],
+                },
+            )
         except Exception as e:
             logger.exception("Abort failed for %s", mission_id)
             db.rollback()
