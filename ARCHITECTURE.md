@@ -260,7 +260,7 @@ them without changes to the mission engine.
         pages/           Dashboard, Missions, MissionDetail,
                          MissionNew, MissionDebrief, Vehicles, Login
 
-    tests/               pytest suite (60 tests)
+    tests/               pytest suite (258 tests)
     alembic/             Database migrations
     scripts/             migrate, new_migration, downgrade
     docs/                Screenshots and demo assets

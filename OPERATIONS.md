@@ -209,7 +209,7 @@ Run the full test suite:
     source venv312/bin/activate
     pytest -q
 
-Expected: 60 passed.
+Expected: 258 passed.
 
 Run just the integration tests:
 

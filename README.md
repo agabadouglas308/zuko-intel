@@ -122,11 +122,22 @@ ZukoIntel takes a different position:
   - Role-based tool permissions
   - Every execution persisted to `sandbox_executions`
 
+### Perception
+- Frame-based pipeline: source -> detector -> projector -> emitter
+- Pluggable sources: synthetic, video file, webcam
+- Pluggable detectors: null, OpenCV motion, YOLO hook
+- Pluggable emitters: HTTP, JSONL, in-process callable
+- Pixel-to-local-NED projection using a pinhole model
+- Feeds the existing `/perception/events` API directly
+
 ### Simulation
 - Lightweight kinematic quadcopter simulator
 - Commands: takeoff, navigate, hover, land, RTL, abort, reset
 - Failure injection: GPS loss, motor failure
 - Battery drain model with per-status rates
+- 7-state Extended Kalman Filter for state estimation
+- Explicit uncertainty tracking (position, altitude, heading)
+- Graceful sensor dropout with covariance growth
 - REST + WebSocket APIs
 
 ### External World Integration
@@ -414,7 +425,7 @@ source venv312/bin/activate
 pytest
 ```
 
-Expected: **19 passed.**
+Expected: **258 passed.**
 
 ### End-to-end mission test
 
@@ -457,17 +468,24 @@ ZukoIntel treats governance as the primary layer, not a bolt-on.
 | 4 | Action sandbox formal integration | Done |
 | 5 | Simulation platform (kinematic vehicles) | Done |
 | 6 | Mission Control Engine + intelligence | Done |
-| 7 | ROS 2 robotics middleware | Deferred (hardware) |
-| 8 | PX4 SITL + Gazebo | Deferred (hardware) |
-| 9 | Perception & computer vision | Deferred (hardware) |
-| 10 | Multi-system fleet orchestration | Partially done |
-| 11 | Security hardening | Concurrent |
-| 12 | Hardware-in-the-loop | Deferred |
-| 13 | First physical prototype | Deferred |
+| 7 | Capability model + mock vehicle backends | Done |
+| 8 | AirLink envelope + transport abstraction | Done |
+| 9 | Flight agent + mission cache + state sync | Done |
+| 10 | Perception API + Understanding + Digital ROE | Done |
+| 11 | Decision audit chains (perception to outcome) | Done |
+| 12 | Perception producer (source / detector / emitter) | Done |
+| 13 | EKF state estimation (7-state, uncertainty-aware) | Done |
+| 14 | Decision chain closure on all terminal paths | Done |
+| 15 | ROS 2 robotics middleware | Deferred (hardware) |
+| 16 | PX4 SITL + Gazebo | Deferred (hardware) |
+| 17 | Real perception models (YOLO / OpenCV CV) | Ready to add |
+| 18 | Multi-system fleet deconfliction | Planned |
+| 19 | Hardware-in-the-loop | Deferred (hardware) |
+| 20 | First physical prototype (X500 V2 + Pixhawk 6C) | Planned |
 
 **Software-only additions completed:**
 - CLI + WebSocket + all four mission types verified end-to-end
-- Automated test suite (19 tests)
+- Automated test suite (258 tests)
 - Security hardening (rate limiting, input validation, audit query)
 - Multi-vehicle mission executor
 - Operator dashboard with live map
