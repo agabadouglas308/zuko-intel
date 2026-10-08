@@ -85,3 +85,9 @@ dump_skeleton.py
 # Runtime artifacts
 logs/*.jsonl
 sandbox_outputs/*.json
+
+# Perception demo artifacts
+sample.mp4
+*.pt
+runs/
+data/drone_dataset/

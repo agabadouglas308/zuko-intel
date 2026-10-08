@@ -1,23 +1,62 @@
-pyhop
-casadi
-numpy
+# ---------------------------------------------------------------------------
+# Python dependencies
+#
+# IMPORTANT — torch must be installed FIRST from the CPU-only index,
+# otherwise pip pulls the full CUDA stack (~2.5 GB) and often exceeds
+# disk quota. Setup from a clean environment:
+#
+#     python -m venv venv312
+#     source venv312/bin/activate
+#     pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#     pip install -r requirements.txt
+#
+# If you have a GPU and want CUDA torch, install it from the appropriate
+# index before running this file. All non-torch packages below work on
+# CPU or GPU.
+# ---------------------------------------------------------------------------
+
+# Core web stack
 fastapi
 uvicorn
 python-dotenv
+python-multipart
+websockets
+
+# Database
 sqlalchemy
 psycopg2-binary
-alembic  # for migrations
-python-jose  # JWT
-passlib  # hashing
-groq  # for Groq APIpymavlink
-astral
 alembic
-pre-commit
-python-multipart
+
+# Auth
+python-jose
+passlib
+
+# LLM
+groq
+
+# Mission planning
+pyhop
+casadi
+numpy
+
+# External world integrations
+astral
+
+# MAVLink
 pymavlink
-websockets
+
+# Perception stack (Phase 5)
+opencv-python-headless>=4.9,<5.0  # 5.x removed CascadeClassifier/HOGDescriptor
+ultralytics
+matplotlib
+pillow
+requests
+psutil
+polars
+ultralytics-thop
+
+# Testing and tooling
 pytest
 pytest-asyncio
 httpx
-opencv-python-headless  # perception pipeline
-# ultralytics          # optional YOLO backend — install manually if needed
+pre-commit

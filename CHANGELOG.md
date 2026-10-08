@@ -3,6 +3,40 @@
 All notable changes to ZukoIntel are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.32.0] — Real Perception Models
+
+### Added
+
+- **YOLO integration, live.** `YoloDetector` is installed, tested, and
+  exercised against real images. `ultralytics` and CPU `torch` are
+  documented in requirements.txt (two-step install; see file header).
+- **Conservative COCO -> ZukoIntel class map.** Only `person` and
+  vehicle-like classes are mapped. `airplane`, `bird`, and the rest
+  fall through to `unknown`. COCO has no drone class; the previous
+  speculative `airplane -> drone` mapping is removed.
+- **`OpenCVHaarFaceDetector`** — frontal face detection.
+- **`OpenCVHogPedestrianDetector`** — full-body pedestrian detection.
+- **Custom drone detector scaffold.** `scripts/train_drone_detector.py`
+  trains a YOLOv8n on a YOLO-format dataset; `scripts/DRONE_DATASET.md`
+  documents dataset sourcing.
+- **`scripts/make_sample_video.py`** — synthetic MP4 for pipeline demos.
+- **CLI detector options expanded**: `{motion, null, haar, hog, yolo}`.
+- **`--yolo-model` auto-resolution**: prefers `models/drone_yolov8n.pt`
+  when present, else COCO `yolov8n.pt`.
+
+### Tests
+
+- `tests/test_yolo_detector.py` — 4 fast + 2 slow (marked `slow`).
+- `tests/test_opencv_classical.py` — 5 tests.
+
+### Honest limitation
+
+This release ships COCO-class detection (person, vehicle). It does
+NOT ship drone detection out of the box. COCO has no drone class.
+Custom-trained model required; scaffold provided.
+
+## [0.31.0] — Perception Producer, EKF, Decision Chain Closure
+
 ## [0.31.0] — Perception Producer, EKF, Decision Chain Closure
 
 ### Added

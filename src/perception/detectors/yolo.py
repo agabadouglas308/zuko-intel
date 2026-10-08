@@ -1,20 +1,29 @@
 """
-YoloDetector — YOLO-based object detector (optional).
+YoloDetector — YOLO-based object detector.
 
-Guarded import: if `ultralytics` is not installed, constructing this
-class raises a clear error. This keeps the dependency optional while
-the interface stays real.
+Requires ultralytics. Install via the two-step pattern in
+requirements.txt (CPU torch first, then ultralytics).
 
-    pip install ultralytics
+Class mapping policy:
 
-Maps COCO class names into ZukoIntel's vocabulary:
+    COCO has 80 classes. ZukoIntel has a small, deliberate vocabulary:
+        person, vehicle, drone, unknown
 
-    person, bicycle, car, motorcycle, bus, truck → person / vehicle
-    bird, cat, dog, ... → unknown
-    airplane, drone (if the model supports it) → drone
-    everything else → unknown
+    Only two COCO classes map directly:
+        person      -> person
+        vehicle-ish -> vehicle   (bicycle, car, motorcycle, bus, truck, boat)
+
+    Everything else falls through to "unknown", including "airplane"
+    and "bird". COCO's "airplane" is commercial aviation, not small
+    multirotor drones. Mapping it to "drone" would be dishonest.
+
+    Real drone detection requires a custom-trained model. Pass one via
+    `model_path=...` and supply a `class_map` that matches its labels.
+    The pipeline accepts any detector whose output uses the ZukoIntel
+    vocabulary, so a custom model slots in with no other changes.
 """
 import logging
+from pathlib import Path
 from typing import Dict, List, Optional
 
 from src.perception.detectors.base import Detection, Detector
@@ -23,9 +32,7 @@ from src.perception.frame import Frame
 logger = logging.getLogger("perception.detector.yolo")
 
 
-# COCO → ZukoIntel class mapping. Only the classes that matter for the
-# current mission vocabulary are listed; everything else falls through
-# to "unknown".
+# Conservative COCO -> ZukoIntel map. Only high-confidence mappings.
 _COCO_TO_ZUKO: Dict[str, str] = {
     "person": "person",
     "bicycle": "vehicle",
@@ -33,41 +40,67 @@ _COCO_TO_ZUKO: Dict[str, str] = {
     "motorcycle": "vehicle",
     "bus": "vehicle",
     "truck": "vehicle",
-    "airplane": "drone",
-    "bird": "unknown",
     "boat": "vehicle",
+    # Everything else -> "unknown"
 }
+
+# Optional custom model — if present, preferred over COCO baseline
+_CUSTOM_MODEL_CANDIDATES = [
+    "models/drone_yolov8n.pt",
+    "models/yolov8n_drone.pt",
+]
+
+_DEFAULT_COCO_MODEL = "yolov8n.pt"
+
+
+def _resolve_model_path(explicit: Optional[str]) -> str:
+    """
+    Resolution order:
+      1. Explicit argument (caller knows best)
+      2. Custom drone detector in models/ (if present)
+      3. COCO baseline (auto-downloaded on first use)
+    """
+    if explicit:
+        return explicit
+    for candidate in _CUSTOM_MODEL_CANDIDATES:
+        if Path(candidate).exists():
+            logger.info("Using custom model at %s", candidate)
+            return candidate
+    return _DEFAULT_COCO_MODEL
 
 
 class YoloDetector(Detector):
     def __init__(
         self,
-        model_path: str = "yolov8n.pt",
+        model_path: Optional[str] = None,
         conf_threshold: float = 0.35,
         device: Optional[str] = None,
         class_map: Optional[Dict[str, str]] = None,
+        verbose: bool = False,
     ):
         try:
-            from ultralytics import YOLO  # noqa: F401
+            from ultralytics import YOLO
         except ImportError as e:
             raise ImportError(
                 "YoloDetector requires the 'ultralytics' package. "
-                "Install with: pip install ultralytics"
+                "See requirements.txt for the two-step install pattern."
             ) from e
 
-        from ultralytics import YOLO
-        self.model = YOLO(model_path)
+        resolved = _resolve_model_path(model_path)
+        self.model = YOLO(resolved)
+        self.model_path = resolved
         self.conf_threshold = conf_threshold
         self.device = device
         self.class_map = {**_COCO_TO_ZUKO, **(class_map or {})}
-        logger.info("YOLO model loaded: %s", model_path)
+        self.verbose = verbose
+        logger.info("YOLO model loaded: %s", resolved)
 
     def detect(self, frame: Frame) -> List[Detection]:
         results = self.model.predict(
             frame.data,
             conf=self.conf_threshold,
             device=self.device,
-            verbose=False,
+            verbose=self.verbose,
         )
         detections: List[Detection] = []
         for r in results:
@@ -82,6 +115,17 @@ class YoloDetector(Detector):
                     bbox=(x1, y1, x2 - x1, y2 - y1),
                     class_name=zuko_name,
                     confidence=round(conf, 3),
-                    extra={"coco_class": coco_name, "detector": "yolo"},
+                    extra={
+                        "coco_class": coco_name,
+                        "detector": "yolo",
+                        "model": self.model_path,
+                    },
                 ))
         return detections
+
+    def info(self) -> Dict:
+        return {
+            "kind": "yolo",
+            "model_path": self.model_path,
+            "conf_threshold": self.conf_threshold,
+        }

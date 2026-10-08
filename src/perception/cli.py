@@ -64,10 +64,16 @@ def _build_detector(args):
         return NullDetector()
     if args.detector == "motion":
         return OpenCVMotionDetector(min_area=args.min_area)
+    if args.detector == "haar":
+        from src.perception.detectors.opencv_haar import OpenCVHaarFaceDetector
+        return OpenCVHaarFaceDetector()
+    if args.detector == "hog":
+        from src.perception.detectors.opencv_hog import OpenCVHogPedestrianDetector
+        return OpenCVHogPedestrianDetector()
     if args.detector == "yolo":
         from src.perception.detectors.yolo import YoloDetector
         return YoloDetector(
-            model_path=args.yolo_model,
+            model_path=args.yolo_model or None,
             conf_threshold=args.min_confidence,
         )
     raise SystemExit(f"Unknown detector: {args.detector}")
@@ -122,10 +128,19 @@ def main():
     parser.add_argument("--sensor-type", default="camera",
                         choices=["camera", "thermal", "lidar", "acoustic", "radar", "rf"])
 
-    parser.add_argument("--detector", choices=["motion", "null", "yolo"], default="motion")
+    parser.add_argument(
+        "--detector",
+        choices=["motion", "null", "yolo", "haar", "hog"],
+        default="motion",
+    )
     parser.add_argument("--min-area", type=int, default=400, help="motion detector min blob area")
     parser.add_argument("--min-confidence", type=float, default=0.25)
-    parser.add_argument("--yolo-model", default="yolov8n.pt")
+    parser.add_argument(
+        "--yolo-model",
+        default=None,
+        help="YOLO weights path. Omit to auto-resolve: prefers "
+             "models/drone_yolov8n.pt if present, else yolov8n.pt (COCO).",
+    )
 
     parser.add_argument("--emit", choices=["jsonl", "http", "stdout"], default="jsonl")
     parser.add_argument("--output", default="logs/perception.jsonl")

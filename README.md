@@ -125,7 +125,13 @@ ZukoIntel takes a different position:
 ### Perception
 - Frame-based pipeline: source -> detector -> projector -> emitter
 - Pluggable sources: synthetic, video file, webcam
-- Pluggable detectors: null, OpenCV motion, YOLO hook
+- Pluggable detectors:
+  - `null` — baseline
+  - `motion` — OpenCV background subtraction
+  - `haar` — OpenCV Haar frontal-face detection
+  - `hog` — OpenCV HOG + SVM pedestrian detection
+  - `yolo` — Ultralytics YOLOv8n, COCO classes (person, vehicle)
+  - Custom drone detector — trained via `scripts/train_drone_detector.py`
 - Pluggable emitters: HTTP, JSONL, in-process callable
 - Pixel-to-local-NED projection using a pinhole model
 - Feeds the existing `/perception/events` API directly
@@ -478,7 +484,7 @@ ZukoIntel treats governance as the primary layer, not a bolt-on.
 | 14 | Decision chain closure on all terminal paths | Done |
 | 15 | ROS 2 robotics middleware | Deferred (hardware) |
 | 16 | PX4 SITL + Gazebo | Deferred (hardware) |
-| 17 | Real perception models (YOLO / OpenCV CV) | Ready to add |
+| 17 | Real perception models (YOLO + OpenCV classical) | Done |
 | 18 | Multi-system fleet deconfliction | Planned |
 | 19 | Hardware-in-the-loop | Deferred (hardware) |
 | 20 | First physical prototype (X500 V2 + Pixhawk 6C) | Planned |
