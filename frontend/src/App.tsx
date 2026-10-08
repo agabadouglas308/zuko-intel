@@ -12,6 +12,8 @@ import DecisionDebrief from './pages/DecisionDebrief'
 import PoliciesList from './pages/PoliciesList'
 import PolicyDetail from './pages/PolicyDetail'
 import Vehicles from './pages/Vehicles'
+import Perception from './pages/Perception'
+import PerceptionDetail from './pages/PerceptionDetail'
 
 function Protected({ children }: { children: React.ReactNode }) {
   const { token, loading } = useAuth()
@@ -33,6 +35,8 @@ export default function App() {
             <Route path="/missions/:id" element={<MissionDetail />} />
             <Route path="/missions/:id/debrief" element={<MissionDebrief />} />
             <Route path="/vehicles" element={<Vehicles />} />
+            <Route path="/perception" element={<Perception />} />
+            <Route path="/perception/:id" element={<PerceptionDetail />} />
             <Route path="/decision-audit" element={<DecisionChains />} />
             <Route path="/decision-audit/:decisionId" element={<DecisionDebrief />} />
             <Route path="/policies" element={<PoliciesList />} />
