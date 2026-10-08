@@ -122,11 +122,13 @@ class UnderstandingService:
             reasons.append(f"Unknown object class: {obj_class}")
 
         # ---- Time of day ----
+        # is_daylight: only apply the penalty when explicitly False
         if ctx.get("is_daylight") is False:
             score += WEIGHTS["night_time"]
             reasons.append("Night time — extra scrutiny")
 
         # ---- Patrol window ----
+        # patrol_window_active: only apply when explicitly False
         if ctx.get("patrol_window_active") is False:
             score += WEIGHTS["outside_patrol_window"]
             reasons.append("Outside the expected patrol window")
@@ -151,12 +153,13 @@ class UnderstandingService:
                 )
 
         # ---- Repeat offender ----
-        if ctx.get("repeat_offender") is True:
+        # Accept True, 1, "true" — anything truthy from JSON
+        if bool(ctx.get("repeat_offender")):
             score += WEIGHTS["repeat_offender"]
             reasons.append("Repeat offender pattern")
 
         # ---- Known friendly signature (patrol, scheduled delivery) ----
-        if ctx.get("known_patrol") is True:
+        if bool(ctx.get("known_patrol")):
             score += WEIGHTS["known_patrol"]
             reasons.append("Matches a known patrol signature — score reduced")
 

@@ -163,6 +163,15 @@ def main():
     parser.add_argument("--fov-h", type=float, default=70.0)
     parser.add_argument("--fov-v", type=float, default=50.0)
 
+    parser.add_argument(
+        "--context-file",
+        default=None,
+        help="Path to a JSON file with classification context "
+             "(is_daylight, site_zone, baseline_speed_mps, repeat_offender, ...). "
+             "Attached to every emitted event; the backend uses it to "
+             "classify threat level.",
+    )
+
     parser.add_argument("-v", "--verbose", action="store_true")
 
     args = parser.parse_args()
@@ -171,6 +180,14 @@ def main():
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)-5s %(name)s: %(message)s",
     )
+
+    # Load optional context
+    pipeline_context = None
+    if args.context_file:
+        import json as _json
+        with open(args.context_file) as f:
+            pipeline_context = _json.load(f)
+        print(f"[zukoperceive] loaded context from {args.context_file}")
 
     source = _build_source(args)
     detector = _build_detector(args)
@@ -187,6 +204,7 @@ def main():
         projector=projector,
         sensor_type=args.sensor_type,
         min_confidence=args.min_confidence,
+        context=pipeline_context,
     )
 
     print(f"[zukoperceive] source={args.source} detector={args.detector} emit={args.emit}")

@@ -74,6 +74,7 @@ class PerceptionPipeline:
         pose_provider: Optional[Callable[[], CameraPose]] = None,
         min_confidence: float = 0.25,
         event_details_extra: Optional[Dict[str, Any]] = None,
+        context: Optional[Dict[str, Any]] = None,
     ):
         # sensor_type must be one of the values PerceptionService accepts
         if sensor_type not in {"camera", "thermal", "lidar", "acoustic", "radar", "rf"}:
@@ -87,6 +88,9 @@ class PerceptionPipeline:
         self.pose_provider = pose_provider
         self.min_confidence = min_confidence
         self.event_details_extra = event_details_extra or {}
+        # Fixed context attached to every emitted event. Keys are the
+        # vocabulary UnderstandingService.assess() reads.
+        self.context = context or {}
         self.stats = PipelineStats()
 
     # ------------------------------------------------------------------
@@ -106,6 +110,8 @@ class PerceptionPipeline:
                 **self.event_details_extra,
             },
         }
+        if self.context:
+            payload["context"] = dict(self.context)
 
         # Optional projection to local NED
         projected = None

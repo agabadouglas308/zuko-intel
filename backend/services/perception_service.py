@@ -71,6 +71,7 @@ class PerceptionService:
         speed_mps: Optional[float] = None,
         details: Optional[Dict[str, Any]] = None,
         vehicle_id: Optional[str] = None,
+        context: Optional[Dict[str, Any]] = None,
         created_by: Optional[str] = None,
     ) -> PerceptionEvent:
         """Create a new PerceptionEvent and persist it."""
@@ -109,13 +110,16 @@ class PerceptionService:
         )
         # Auto-classify using the Understanding service
         try:
-            assessment = understanding_service.assess(event, context=None)
+            assessment = understanding_service.assess(event, context=context)
             event.threat_level = assessment["threat_level"]
             event.threat_score = assessment["threat_score"]
             # Store the reasoning in details so the operator can see why
             d = dict(event.details or {})
             d["threat_reasons"] = assessment["reasons"]
             d["requires_operator_attention"] = assessment["requires_operator_attention"]
+            # Preserve the context used for scoring so the decision
+            # chain is reproducible later.
+            d["assessment_context"] = context or {}
             event.details = d
         except Exception:
             # Understanding is best-effort at ingest time. It can be re-run later.

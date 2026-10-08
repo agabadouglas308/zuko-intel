@@ -50,6 +50,11 @@ class IngestRequest(BaseModel):
     details: Optional[Dict[str, Any]] = None
     vehicle_id: Optional[str] = None
 
+    # Optional classification context. When present, the Understanding
+    # service uses these keys to score the event. See
+    # backend/services/understanding_service.py for the vocabulary.
+    context: Optional[Dict[str, Any]] = None
+
 
 class StatusUpdate(BaseModel):
     status: str = Field(..., pattern="^(new|tracking|lost|resolved|dismissed|escalated)$")
@@ -93,6 +98,7 @@ async def ingest_event(
             speed_mps=req.speed_mps,
             details=req.details,
             vehicle_id=req.vehicle_id,
+            context=req.context,
             created_by=current_user.username,
         )
         return perception_service.to_dict(event)

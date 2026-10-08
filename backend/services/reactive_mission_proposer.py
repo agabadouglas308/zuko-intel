@@ -83,15 +83,28 @@ class ReactiveMissionProposer:
           - requires_operator_attention (bool)
           - reasons      (list of str)
         """
-        ctx = context or {}
-
         # 1. Fetch the event
         event = perception_service.get(db, event_id)
         if not event:
             raise ReactiveMissionProposerError(f"Event {event_id} not found")
 
-        # 2. Assess
-        assessment = understanding_service.assess(event, context=ctx)
+        # Merge contexts. Precedence:
+        #   1. Caller-supplied context (highest — operator knows best)
+        #   2. Context stored on the event at ingest time
+        # This prevents the reclassification bug where re-assessment
+        # without context silently downgraded events to "benign".
+        stored_ctx = {}
+        try:
+            stored_ctx = (event.details or {}).get("assessment_context") or {}
+        except Exception:
+            stored_ctx = {}
+
+        merged_ctx = {**stored_ctx, **(context or {})}
+        # Alias for code paths that still reference `ctx` directly.
+        ctx = merged_ctx
+
+        # 2. Assess with merged context
+        assessment = understanding_service.assess(event, context=merged_ctx)
 
         # 3. Evaluate policy
         try:
