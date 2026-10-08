@@ -46,6 +46,20 @@ astral
 pymavlink
 
 # Perception stack (Phase 5)
+#
+# NOTE — ultralytics depends on opencv-python (GUI version) as a
+# transitive dep, but we use opencv-python-headless. Both packages
+# provide the same `cv2` module; having both installed means the
+# last one to install wins on sys.path.
+#
+# If you install with plain `pip install -r requirements.txt`, follow
+# it with:
+#
+#     pip uninstall -y opencv-python opencv-contrib-python
+#     pip install --force-reinstall "opencv-python-headless>=4.9,<5.0"
+#
+# Or install ultralytics with --no-deps and install its runtime deps
+# manually (see the list below).
 opencv-python-headless>=4.9,<5.0  # 5.x removed CascadeClassifier/HOGDescriptor
 ultralytics
 matplotlib

@@ -27,8 +27,7 @@ jobs:
 
       - name: Install CPU-only torch
         # Must run before requirements.txt, otherwise pip pulls the full
-        # CUDA stack (~2.5 GB) via ultralytics and hits disk quota on
-        # GitHub runners.
+        # CUDA stack (~2.5 GB) via ultralytics and hits disk quota.
         run: |
           python -m pip install --upgrade pip
           pip install torch torchvision \
@@ -39,10 +38,20 @@ jobs:
           pip install -r requirements.txt
           pip install pytest pytest-asyncio httpx
 
+      - name: Ensure only opencv-python-headless is installed
+        # ultralytics pulls opencv-python (GUI) as a transitive dep. Both
+        # provide the cv2 module. If both are installed, the last one
+        # wins on sys.path, and a stray 5.x wheel breaks CascadeClassifier
+        # and HOGDescriptor. Force the headless version to be the only
+        # cv2 provider.
+        run: |
+          pip uninstall -y opencv-python opencv-contrib-python || true
+          pip install --force-reinstall --no-deps \
+            "opencv-python-headless>=4.9,<5.0"
+
       - name: Verify OpenCV is 4.x and classical detectors are available
-        # OpenCV 5.x removed CascadeClassifier and HOGDescriptor from the
-        # top-level cv2 namespace. If pip ever resolves to 5.x here, fail
-        # loudly on this step instead of five cryptic test errors later.
+        # If OpenCV resolves to 5.x here, fail loudly at install time
+        # rather than five cryptic test errors later.
         run: |
           python - <<'PY'
           import cv2
@@ -50,7 +59,14 @@ jobs:
           assert major < 5, f"OpenCV {cv2.__version__} — 5.x is not supported"
           assert hasattr(cv2, "CascadeClassifier"), "CascadeClassifier missing"
           assert hasattr(cv2, "HOGDescriptor"), "HOGDescriptor missing"
-          print(f"OpenCV {cv2.__version__} — OK")
+          # Sanity check: headless install should be the provider
+          import cv2 as _c
+          print(f"OpenCV {_c.__version__} — OK")
+          # Confirm no GUI duplicate
+          import importlib.metadata as _md
+          installed = {d.metadata["Name"] for d in _md.distributions()}
+          assert "opencv-python" not in installed, "opencv-python is installed"
+          assert "opencv-python-headless" in installed, "headless missing"
           PY
 
       - name: Compile-check all Python sources
@@ -58,8 +74,6 @@ jobs:
           python -m compileall backend src
 
       - name: Run test suite (fast only)
-        # -m "not slow" skips YOLO inference tests, which download model
-        # weights and take minutes. Those are still available locally.
         env:
           DATABASE_URL: sqlite:////tmp/zuko_ci.db
           SECRET_KEY: ci-test-secret-do-not-use
