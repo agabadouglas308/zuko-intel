@@ -70,3 +70,18 @@ playwright-report/
 
 # Data cache (regenerable)
 data/cache/
+
+# Review / dump artifacts — never commit these
+ZUKO_REVIEW.txt
+ZUKO_SKELETON.txt
+dump_for_review.py
+dump_skeleton.py
+
+# Patch-session backups
+*.bak
+*.bak2
+*.bak_ekf
+
+# Runtime artifacts
+logs/*.jsonl
+sandbox_outputs/*.json

@@ -19,3 +19,5 @@ websockets
 pytest
 pytest-asyncio
 httpx
+opencv-python-headless  # perception pipeline
+# ultralytics          # optional YOLO backend — install manually if needed
