@@ -26,47 +26,83 @@ jobs:
           sudo apt-get install -y build-essential
 
       - name: Install CPU-only torch
-        # Must run before requirements.txt, otherwise pip pulls the full
-        # CUDA stack (~2.5 GB) via ultralytics and hits disk quota.
         run: |
           python -m pip install --upgrade pip
           pip install torch torchvision \
             --index-url https://download.pytorch.org/whl/cpu
 
-      - name: Install Python dependencies
+      - name: Install ultralytics WITHOUT its dependency tree
+        # This is the key. If we let pip resolve ultralytics normally,
+        # it pulls opencv-python (GUI) 5.x as a transitive dep, and pip
+        # installs it AFTER opencv-python-headless. Both ship the same
+        # cv2/ directory, so 5.x wins on sys.path.
+        #
+        # --no-deps means ultralytics doesn't drag in opencv-python.
+        # Its actual runtime dependencies are listed explicitly below.
+        run: |
+          pip install --no-deps ultralytics ultralytics-thop
+
+      - name: Install remaining Python dependencies
         run: |
           pip install -r requirements.txt
           pip install pytest pytest-asyncio httpx
 
-      - name: Ensure only opencv-python-headless is installed
-        # ultralytics pulls opencv-python (GUI) as a transitive dep. Both
-        # provide the cv2 module. If both are installed, the last one
-        # wins on sys.path, and a stray 5.x wheel breaks CascadeClassifier
-        # and HOGDescriptor. Force the headless version to be the only
-        # cv2 provider.
+      - name: Nuke any opencv packages and install exactly one
+        # Belt and suspenders. Even with --no-deps above, if a cached
+        # resolution slipped in a GUI wheel, clear it fully.
         run: |
-          pip uninstall -y opencv-python opencv-contrib-python || true
-          pip install --force-reinstall --no-deps \
-            "opencv-python-headless>=4.9,<5.0"
+          echo "--- before ---"
+          pip list | grep -i opencv || echo "(none)"
+
+          pip uninstall -y \
+            opencv-python \
+            opencv-contrib-python \
+            opencv-python-headless \
+            opencv-contrib-python-headless \
+            || true
+
+          # Remove any leftover cv2 directory that pip's file tracking
+          # missed. This is the step that actually solves the "5.0 is
+          # still imported after uninstall" problem.
+          SITE=$(python -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")
+          echo "site-packages: $SITE"
+          rm -rf "$SITE/cv2" "$SITE/cv2.libs" 2>/dev/null || true
+          rm -rf "$SITE"/opencv_python*.dist-info 2>/dev/null || true
+          rm -rf "$SITE"/opencv_python*.egg-info 2>/dev/null || true
+
+          pip install --no-deps --force-reinstall \
+            "opencv-python-headless==4.10.0.84"
+
+          echo "--- after ---"
+          pip list | grep -i opencv
 
       - name: Verify OpenCV is 4.x and classical detectors are available
-        # If OpenCV resolves to 5.x here, fail loudly at install time
-        # rather than five cryptic test errors later.
         run: |
           python - <<'PY'
+          import sys
           import cv2
+
+          print(f"python  = {sys.executable}")
+          print(f"cv2 ver = {cv2.__version__}")
+          print(f"cv2 at  = {cv2.__file__}")
+
           major = int(cv2.__version__.split(".")[0])
           assert major < 5, f"OpenCV {cv2.__version__} — 5.x is not supported"
           assert hasattr(cv2, "CascadeClassifier"), "CascadeClassifier missing"
           assert hasattr(cv2, "HOGDescriptor"), "HOGDescriptor missing"
-          # Sanity check: headless install should be the provider
-          import cv2 as _c
-          print(f"OpenCV {_c.__version__} — OK")
-          # Confirm no GUI duplicate
+
           import importlib.metadata as _md
-          installed = {d.metadata["Name"] for d in _md.distributions()}
-          assert "opencv-python" not in installed, "opencv-python is installed"
-          assert "opencv-python-headless" in installed, "headless missing"
+          installed = sorted({
+              d.metadata["Name"].lower()
+              for d in _md.distributions()
+              if d.metadata and d.metadata.get("Name", "").lower().startswith("opencv")
+          })
+          print(f"opencv distributions: {installed}")
+          assert installed == ["opencv-python-headless"], (
+              f"expected only opencv-python-headless, found {installed}"
+          )
+
+          print(f"OpenCV {cv2.__version__} — OK")
           PY
 
       - name: Compile-check all Python sources
