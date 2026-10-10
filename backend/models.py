@@ -367,3 +367,46 @@ class PolicyVersion(Base):
     reason = Column(Text, nullable=True)
     created_by = Column(String(255), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+# ---------------------------------------------------------------------------
+# Fleets (Phase 8 — persisted so they survive backend restarts)
+# ---------------------------------------------------------------------------
+
+class FleetModel(Base):
+    """
+    A fleet is a named group of vehicles with roles. Members are stored
+    as a JSON list on this row — fleets are small (a handful of members),
+    so a join table adds complexity without benefit.
+    """
+    __tablename__ = "fleets"
+
+    id = Column(String(36), primary_key=True)
+    name = Column(String(120), nullable=False)
+    parent_fleet_id = Column(String(36), nullable=True, index=True)
+    # members is a list of {"vehicle_id": "...", "role": "...", "metadata": {...}}
+    members = Column(JSON, nullable=False, default=list)
+    # Free-form metadata (notes, scenario name, etc.)
+    fleet_metadata = Column("metadata", JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+
+class FleetEventModel(Base):
+    """
+    Persisted swarm policy events. Append-only.
+
+    Unlike the mission event log (which is keyed to a mission), fleet
+    events are keyed to a fleet and span missions. Kept for forensic
+    review: "show me every leader handoff this fleet has ever had."
+    """
+    __tablename__ = "fleet_events"
+
+    id = Column(String(36), primary_key=True)
+    fleet_id = Column(String(36), nullable=False, index=True)
+    ts = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+    kind = Column(String(40), nullable=False, index=True)
+    vehicle_id = Column(String(64), nullable=False)
+    reason = Column(Text, nullable=True)
+    details = Column(JSON, nullable=True)
+    actor = Column(String(40), nullable=False, default="swarm_policy")

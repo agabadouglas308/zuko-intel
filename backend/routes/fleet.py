@@ -22,6 +22,7 @@ from src.fleet import (
     fleet_event_buffer,
 )
 from backend.services.mce_service import mce_service
+from backend.services.fleet_service import fleet_service
 
 router = APIRouter()
 
@@ -64,13 +65,13 @@ async def register_fleet(
 ):
     data = body.model_dump()
     f = Fleet.from_dict({**data, "id": body.id}) if body.id else Fleet.from_dict(data)
-    fleet_registry.register(f)
+    fleet_service.save_fleet(f)
     return f.to_dict()
 
 
 @router.delete("/fleet/{fleet_id}")
 async def delete_fleet(fleet_id: str, current_user: User = Depends(get_current_user)):
-    if not fleet_registry.unregister(fleet_id):
+    if not fleet_service.delete_fleet(fleet_id):
         raise HTTPException(404, "Fleet not found")
     return {"ok": True}
 
@@ -140,7 +141,7 @@ async def simulate_fleet_event(
             leader = f.get_leader()
             vid = leader.vehicle_id if leader else (f.members[0].vehicle_id if f.members else "unknown")
 
-    ev = fleet_event_buffer.append(
+    ev = fleet_service.append_event(
         fleet_id=fleet_id,
         kind=body.kind,
         vehicle_id=vid,

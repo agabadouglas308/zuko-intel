@@ -1,0 +1,971 @@
+import time
+"""
+Mission Control Engine — background executor.
+
+Drives one or more simulation vehicles through a mission task graph.
+Runs in-process with FastAPI.
+"""
+
+import asyncio
+import logging
+import httpx
+from datetime import datetime
+from typing import Optional, Dict, Any, List
+
+from sqlalchemy.orm import Session
+
+from backend.database import SessionLocal
+from backend.models import (
+    MissionV2 as Mission, MissionTaskV2 as MissionTask,
+    MissionEventV2 as MissionEvent, MissionState, TaskState,
+)
+from src.mce.pcs.mission_pcs import MissionPCS
+from backend.services.failsafe_service import failsafe_service
+from backend.services.decision_audit_service import (
+    decision_audit_service,
+    NODE_EXECUTION,
+    NODE_OUTCOME,
+)
+from backend.services.allocation_service import allocation_service
+from src.mce.llm.advisor import MissionAdvisor
+from src.governance.audit_logger import AuditLogger
+from src.fleet import (
+    DeconflictionEngine,
+    SwarmPolicyEngine,
+    fleet_registry,
+    fleet_event_buffer,
+)
+
+
+logger = logging.getLogger("mce.service")
+
+
+class MCEService:
+    """Background mission executor."""
+
+    def __init__(self, api_base: str = "http://localhost:8001"):
+        self.api_base = api_base
+        self.pcs = MissionPCS()
+        self.advisor = MissionAdvisor()
+        self.deconfliction = DeconflictionEngine(
+            min_separation_m=10.0,
+            critical_separation_m=5.0,
+            effector_envelope_m=50.0,
+        )
+        self.swarm_policy = SwarmPolicyEngine()
+
+        # Phase 8.4 — reallocation requests. Keyed by mission_id. When a
+        # request is present at the top of _run_vehicle_plan, the vehicle
+        # re-reads its assignment.
+        self._reallocation_requests: Dict[str, Dict[str, Any]] = {}
+        self._running_missions: Dict[str, asyncio.Task] = {}
+        self._paused: Dict[str, bool] = {}
+        self._aborted: Dict[str, bool] = {}
+        # Timestamp of the last position sample per mission (for debrief track)
+        self._last_sample: Dict[str, float] = {}
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+    def start_mission(self, mission_id: str, token: str) -> bool:
+        if mission_id in self._running_missions:
+            return False
+        task = asyncio.create_task(self._run_mission(mission_id, token))
+        self._running_missions[mission_id] = task
+        return True
+
+    def pause_mission(self, mission_id: str):
+        self._paused[mission_id] = True
+
+    def resume_mission(self, mission_id: str):
+        self._paused[mission_id] = False
+
+    def abort_mission(self, mission_id: str):
+        self._aborted[mission_id] = True
+
+    def is_running(self, mission_id: str) -> bool:
+        return mission_id in self._running_missions
+
+    # ------------------------------------------------------------------
+    # Split plan across vehicles (round-robin by task index)
+    # ------------------------------------------------------------------
+    def _split_plan(self, plan: List[Dict[str, Any]], vehicle_ids: List[str],
+                    mission_type: str = "custom",
+                    constraints: Dict[str, Any] = None) -> Dict[str, List[Dict[str, Any]]]:
+        """
+        Allocate tasks across the fleet using the AllocationService.
+
+        Each vehicle's bucket gets a synthetic takeoff prepended (if not
+        already present) and a synthetic land appended, so each sub-plan is
+        self-contained.
+        """
+        if len(vehicle_ids) == 1:
+            return {vehicle_ids[0]: sorted(plan, key=lambda t: t.get("order_index", 0))}
+
+        from backend.services.simulation_service import simulation_manager
+
+        # Build vehicle snapshots for the allocator
+        vehicle_snapshots = []
+        for vid in vehicle_ids:
+            v = simulation_manager.get_vehicle(vid)
+            if not v:
+                continue
+            vehicle_snapshots.append({
+                "id": vid,
+                "status": v.status,
+                "battery": v.battery,
+                "position": {
+                    "x": v.position[0], "y": v.position[1], "z": v.position[2],
+                },
+                "capabilities": getattr(v, "capabilities", None) or {},
+            })
+
+        if not vehicle_snapshots:
+            # Fallback to round-robin if no vehicle is available
+            buckets = {vid: [] for vid in vehicle_ids}
+            for i, task in enumerate(sorted(plan, key=lambda t: t.get("order_index", 0))):
+                buckets[vehicle_ids[i % len(vehicle_ids)]].append(task)
+            return buckets
+
+        # Separate takeoff/land tasks — we manage those per vehicle
+        middle_tasks = [
+            t for t in plan if t.get("task_type") not in ("takeoff", "land")
+        ]
+        first_takeoff = next((t for t in plan if t.get("task_type") == "takeoff"), None)
+        cruise_alt = 20.0
+        if first_takeoff:
+            cruise_alt = float(first_takeoff.get("parameters", {}).get("altitude", 20.0))
+
+        result = allocation_service.allocate(
+            plan=middle_tasks,
+            vehicles=vehicle_snapshots,
+            mission_type=mission_type,
+            constraints=constraints or {},
+        )
+
+        buckets: Dict[str, List[Dict[str, Any]]] = {}
+        for vid in vehicle_ids:
+            assigned = result["assignments"].get(vid, [])
+            if not assigned:
+                buckets[vid] = []
+                continue
+            # Prepend takeoff, append land
+            takeoff_task = {
+                "id": f"auto-takeoff-{vid}",
+                "order_index": -1,
+                "task_type": "takeoff",
+                "parameters": {"altitude": cruise_alt},
+                "depends_on": [],
+            }
+            land_task = {
+                "id": f"auto-land-{vid}",
+                "order_index": 9999,
+                "task_type": "land",
+                "parameters": {},
+                "depends_on": [],
+            }
+            buckets[vid] = [takeoff_task] + sorted(assigned, key=lambda t: t.get("order_index", 0)) + [land_task]
+
+        return buckets
+
+    # ------------------------------------------------------------------
+    # Main mission loop
+    # ------------------------------------------------------------------
+    async def _run_mission(self, mission_id: str, token: str):
+        db: Session = SessionLocal()
+        try:
+            mission = db.query(Mission).filter(Mission.id == mission_id).first()
+            if not mission:
+                logger.error("Mission %s not found", mission_id)
+                return
+
+            vehicle_ids = mission.assigned_vehicles or []
+            if not vehicle_ids:
+                self._fail_mission(db, mission, "No vehicles assigned")
+                return
+
+            self._log_event(db, mission_id, "mission_start", "system", {
+                "vehicle_ids": vehicle_ids,
+                "multi_vehicle": len(vehicle_ids) > 1,
+            })
+
+            # Append an execution node to the mission's decision chain
+            try:
+                chains = decision_audit_service.list_chains(
+                    db=db, mission_id=mission_id, limit=5,
+                )
+                for chain in chains["items"]:
+                    if not decision_audit_service.is_closed(db, chain["decision_id"]):
+                        decision_audit_service.append_node(
+                            db=db,
+                            decision_id=chain["decision_id"],
+                            node_type=NODE_EXECUTION,
+                            summary=f"MCE dispatched to {vehicle_ids}",
+                            payload={"vehicle_ids": vehicle_ids},
+                        )
+            except Exception:
+                logger.exception("Failed to append execution node")
+
+            mission.state = MissionState.EXECUTING
+            mission.started_at = datetime.utcnow()
+            db.commit()
+
+            plan = mission.plan or []
+            constraints = mission.constraints or {}
+            mission_type = mission.mission_type.value if mission.mission_type else "custom"
+            buckets = self._split_plan(plan, vehicle_ids, mission_type=mission_type, constraints=constraints)
+
+            # Log the allocation decision
+            self._log_event(db, mission_id, "fleet_allocated", "system", {
+                "vehicles": vehicle_ids,
+                "task_counts": {vid: len(tasks) for vid, tasks in buckets.items()},
+            })
+
+            # Phase 8 — deconfliction check
+            # Run before execution. If critical conflicts exist, abort
+            # the mission cleanly. Warnings are logged but do not block.
+            conflicts = self.deconfliction.check_plans(buckets)
+            summary = self.deconfliction.summarise(conflicts)
+
+            if summary["count"] > 0:
+                self._log_event(
+                    db, mission_id, "fleet_deconfliction", "system", summary,
+                )
+
+            if summary["critical"] > 0:
+                self._fail_mission(
+                    db, mission,
+                    f"Fleet deconfliction: {summary['critical']} critical "
+                    f"conflict(s) detected before execution",
+                )
+                return
+
+            # Launch one coroutine per vehicle, in parallel
+            results = await asyncio.gather(
+                *[
+                    self._run_vehicle_plan(db, mission, vid, buckets[vid], constraints, token)
+                    for vid in vehicle_ids
+                ],
+                return_exceptions=True,
+            )
+
+            # Evaluate first-round results
+            failed_vehicles = []
+            for vid, result in zip(vehicle_ids, results):
+                if isinstance(result, Exception):
+                    self._log_event(db, mission_id, "vehicle_error", "system", {
+                        "vehicle_id": vid, "error": str(result)
+                    })
+                    failed_vehicles.append(vid)
+                elif result is False:
+                    failed_vehicles.append(vid)
+
+            # Second round: reassign pending tasks from failed vehicles to healthy ones
+            if failed_vehicles and not self._aborted.get(mission_id):
+                reassigned = await self._reassign_pending(
+                    db, mission, failed_vehicles, constraints, token
+                )
+                if reassigned:
+                    # Recompute overall success from task states
+                    pass
+
+            # Check for any task still pending after both rounds
+            pending_count = db.query(MissionTask).filter(
+                MissionTask.mission_id == mission.id,
+                MissionTask.state.in_([TaskState.PENDING, TaskState.RUNNING]),
+            ).count()
+            any_failure = pending_count > 0
+
+            if self._aborted.get(mission_id):
+                mission.state = MissionState.ABORTED
+                mission.completed_at = datetime.utcnow()
+                mission.error_message = "Aborted by operator"
+                db.commit()
+                self._log_event(db, mission_id, "mission_aborted", "system", {})
+                # Close any open decision chains with the abort outcome
+                self._close_decision_chains(
+                    db=db,
+                    mission_id=mission_id,
+                    summary="Mission aborted by operator",
+                    payload={"final_state": "aborted", "aborted_by": "operator"},
+                )
+                # Send abort to all vehicles
+                for vid in vehicle_ids:
+                    await self._send_vehicle_command(vid, "abort", {}, token)
+                return
+
+            if any_failure:
+                self._fail_mission(db, mission, "One or more vehicle sub-plans failed")
+                return
+
+            mission.state = MissionState.COMPLETED
+            mission.completed_at = datetime.utcnow()
+            db.commit()
+            self._log_event(db, mission_id, "mission_completed", "system", {})
+            AuditLogger.log("MISSION_COMPLETED", {"mission_id": mission_id})
+
+            self._close_decision_chains(
+                db=db,
+                mission_id=mission_id,
+                summary="Mission completed",
+                payload={"mission_id": mission_id, "final_state": "completed"},
+            )
+
+        except Exception as e:
+            logger.exception("MCE error on mission %s", mission_id)
+            try:
+                mission = db.query(Mission).filter(Mission.id == mission_id).first()
+                if mission:
+                    self._fail_mission(db, mission, str(e))
+            except Exception:
+                pass
+        finally:
+            db.close()
+            self._running_missions.pop(mission_id, None)
+            self._paused.pop(mission_id, None)
+            self._aborted.pop(mission_id, None)
+            self._last_sample.pop(mission_id, None)
+
+    # ------------------------------------------------------------------
+    # Per-vehicle sub-plan executor
+    # ------------------------------------------------------------------
+
+    # ------------------------------------------------------------------
+    # Fail-safe evaluation
+    # ------------------------------------------------------------------
+    async def _check_failsafe(
+        self,
+        db: Session,
+        mission: "Mission",
+        vehicle_id: str,
+        telemetry: Dict[str, Any],
+        token: str,
+    ) -> bool:
+        """
+        Evaluate fail-safe thresholds against live telemetry.
+
+        Returns True if a fail-safe action was triggered (mission should stop),
+        False if the mission should continue.
+
+        Side effects:
+          - Logs a 'failsafe_triggered' event
+          - Transitions the mission to FAILED (or COMPLETED for successful RTL)
+          - Sends the appropriate command to the vehicle
+        """
+        constraints = mission.constraints or {}
+        decision = failsafe_service.evaluate(
+            telemetry=telemetry,
+            constraints=constraints,
+            mission_state=mission.state.value if mission.state else "executing",
+        )
+
+        if decision["action"] == "none":
+            return False
+
+        # Emit a dedicated event so the audit trail shows the fail-safe
+        self._log_event(db, mission.id, "failsafe_triggered", "system", {
+            "vehicle_id": vehicle_id,
+            "action": decision["action"],
+            "reason": decision["reason"],
+            "severity": decision["severity"],
+            "triggered_by": decision.get("triggered_by"),
+            "telemetry_snapshot": {
+                "battery": telemetry.get("battery"),
+                "position": telemetry.get("position"),
+                "status": telemetry.get("status"),
+                "motor_ok": telemetry.get("motor_ok"),
+            },
+        })
+
+        AuditLogger.log("FAILSAFE_TRIGGERED", {
+            "mission_id": mission.id,
+            "vehicle_id": vehicle_id,
+            "action": decision["action"],
+            "reason": decision["reason"],
+        })
+
+        # Send the corresponding vehicle command
+        if decision["action"] == "rtl":
+            await self._send_vehicle_command(vehicle_id, "rtl", {}, token)
+        elif decision["action"] == "land":
+            await self._send_vehicle_command(vehicle_id, "land", {}, token)
+        elif decision["action"] == "abort":
+            await self._send_vehicle_command(vehicle_id, "abort", {}, token)
+
+        # Transition the mission. Use FAILED so it clearly ended in a
+        # non-operational state, with the reason captured.
+        from backend.models import MissionState
+        mission.state = MissionState.FAILED
+        mission.error_message = f"Fail-safe: {decision['reason']}"
+        mission.completed_at = datetime.utcnow()
+        db.commit()
+
+        # Mark this mission as aborted in-memory so all running loops exit
+        self._aborted[mission.id] = True
+
+        logger.warning(
+            "FAILSAFE on mission %s: %s (%s)",
+            mission.id, decision["action"], decision["reason"],
+        )
+        return True
+
+    async def _run_vehicle_plan(
+        self,
+        db: Session,
+        mission: Mission,
+        vehicle_id: str,
+        tasks: List[Dict[str, Any]],
+        constraints: Dict[str, Any],
+        token: str,
+    ) -> bool:
+        if not tasks:
+            return True
+
+        for task_def in tasks:
+            if self._aborted.get(mission.id):
+                return False
+
+            while self._paused.get(mission.id):
+                if self._aborted.get(mission.id):
+                    return False
+                await asyncio.sleep(1)
+
+            self._touch_heartbeat(db, mission.id)
+
+            task_row = self._ensure_task_row(db, mission.id, task_def)
+            if task_row.state == TaskState.COMPLETED:
+                continue
+
+            task_row.state = TaskState.RUNNING
+            task_row.started_at = datetime.utcnow()
+            db.commit()
+            self._log_event(db, mission.id, "task_start", "system", {
+                "task_id": task_row.id,
+                "task_type": task_row.task_type,
+                "order_index": task_row.order_index,
+                "vehicle_id": vehicle_id,
+                "parameters": task_row.parameters,
+            })
+
+            success = await self._execute_task(
+                db, mission, task_row, vehicle_id, constraints, token
+            )
+
+            if not success:
+                task_row.state = TaskState.FAILED
+                task_row.completed_at = datetime.utcnow()
+                db.commit()
+                return False
+
+            task_row.state = TaskState.COMPLETED
+            task_row.completed_at = datetime.utcnow()
+            db.commit()
+            self._log_event(db, mission.id, "task_end", "system", {
+                "task_type": task_row.task_type,
+                "order_index": task_row.order_index,
+                "vehicle_id": vehicle_id,
+            })
+
+            # Phase 8.4 — consume any pending reallocation request at
+            # the task boundary and, if a healthy alternate vehicle
+            # exists, hand off the remaining tasks to it.
+            if mission.id in self._reallocation_requests:
+                request = self._reallocation_requests.pop(mission.id)
+                handoff = await self._attempt_handoff(
+                    db, mission, vehicle_id, request,
+                )
+                if handoff:
+                    # Return False so the caller stops executing this
+                    # vehicle's plan; the new vehicle is now responsible
+                    # for the remaining tasks.
+                    self._log_event(
+                        db, mission.id, "reallocation_executed", "system", handoff,
+                    )
+                    return False
+
+        return True
+
+    # ------------------------------------------------------------------
+    # Single task executor
+    # ------------------------------------------------------------------
+    async def _execute_task(
+        self,
+        db: Session,
+        mission: Mission,
+        task_row: MissionTask,
+        vehicle_id: str,
+        constraints: Dict[str, Any],
+        token: str,
+    ) -> bool:
+        ttype = task_row.task_type
+        params = task_row.parameters or {}
+
+        if ttype == "takeoff":
+            cmd, cmd_params = "takeoff", {"altitude": params.get("altitude", 10.0)}
+        elif ttype == "navigate":
+            cmd, cmd_params = "navigate", {
+                "x": params.get("x", 0),
+                "y": params.get("y", 0),
+                "z": params.get("z", 10),
+            }
+        elif ttype == "hover":
+            cmd, cmd_params = "hover", {}
+        elif ttype == "land":
+            cmd, cmd_params = "land", {}
+        else:
+            logger.warning("Unknown task type: %s", ttype)
+            return False
+
+        ok = await self._send_vehicle_command(vehicle_id, cmd, cmd_params, token)
+        if not ok:
+            return False
+
+        return await self._wait_for_task_completion(
+            db, mission, task_row, vehicle_id, constraints, token
+        )
+
+    # ------------------------------------------------------------------
+    # Poll telemetry until task appears complete
+    # ------------------------------------------------------------------
+    async def _wait_for_task_completion(
+        self,
+        db: Session,
+        mission: Mission,
+        task_row: MissionTask,
+        vehicle_id: str,
+        constraints: Dict[str, Any],
+        token: str,
+    ) -> bool:
+        max_wait = 120.0
+        elapsed = 0.0
+        poll_interval = 1.0
+        pcs_check_interval = 2.0
+        last_pcs_check = 0.0
+
+        heartbeat_interval = 30.0  # write heartbeat every 30s while waiting
+        last_heartbeat = 0.0
+
+        while elapsed < max_wait:
+            await asyncio.sleep(poll_interval)
+            elapsed += poll_interval
+
+            if self._aborted.get(mission.id):
+                return False
+
+            if elapsed - last_heartbeat > heartbeat_interval:
+                last_heartbeat = elapsed
+                self._touch_heartbeat(db, mission.id)
+
+            telemetry = await self._get_telemetry(vehicle_id, token)
+            if telemetry is None:
+                return False
+
+            # Fail-safe check runs on every telemetry poll, BEFORE any
+            # other logic. If it triggers, the mission is over.
+            triggered = await self._check_failsafe(db, mission, vehicle_id, telemetry, token)
+            if triggered:
+                return False
+
+            # Position sample for the debrief replay (every ~3 seconds)
+            now_ts = time.time()
+            if now_ts - self._last_sample.get(mission.id, 0.0) >= 3.0:
+                self._last_sample[mission.id] = now_ts
+                pos = telemetry.get("position", {}) or {}
+                g = telemetry.get("global", {}) or {}
+                self._log_event(db, mission.id, "position_sample", "system", {
+                    "vehicle_id": vehicle_id,
+                    "x": pos.get("x"),
+                    "y": pos.get("y"),
+                    "z": pos.get("z"),
+                    "lat": g.get("lat"),
+                    "lng": g.get("lng"),
+                    "battery": telemetry.get("battery"),
+                    "status": telemetry.get("status"),
+                })
+
+            if task_row.task_type == "takeoff":
+                if telemetry["status"] == "hovering" and \
+                   telemetry["position"]["z"] >= task_row.parameters.get("altitude", 10.0) - 1.0:
+                    return True
+            elif task_row.task_type == "navigate":
+                tx = task_row.parameters.get("x", 0)
+                ty = task_row.parameters.get("y", 0)
+                tz = task_row.parameters.get("z", 0)
+                pos = telemetry["position"]
+                if (abs(pos["x"] - tx) < 1.0 and abs(pos["y"] - ty) < 1.0 and abs(pos["z"] - tz) < 1.0):
+                    return True
+                if telemetry["status"] == "hovering":
+                    return True
+            elif task_row.task_type == "hover":
+                target_secs = task_row.parameters.get("seconds", 5)
+                if elapsed >= target_secs:
+                    return True
+            elif task_row.task_type == "land":
+                if telemetry["status"] == "landed" or telemetry["position"]["z"] < 0.5:
+                    return True
+
+            if telemetry["status"] == "failed":
+                self._log_event(db, mission.id, "vehicle_failure", "system", {
+                    "vehicle_id": vehicle_id,
+                    "telemetry": telemetry,
+                })
+                return False
+
+            if elapsed - last_pcs_check >= pcs_check_interval:
+                last_pcs_check = elapsed
+                remaining = [
+                    {"task_type": t.task_type, "parameters": t.parameters}
+                    for t in db.query(MissionTask)
+                    .filter(
+                        MissionTask.mission_id == mission.id,
+                        MissionTask.state.in_([TaskState.PENDING, TaskState.RUNNING]),
+                    ).all()
+                ]
+                pcs_result = self.pcs.validate_in_flight(remaining, constraints, telemetry)
+                if not pcs_result["valid"]:
+                    self._log_event(db, mission.id, "constraint_violation", "system",
+                                    {"vehicle_id": vehicle_id, **pcs_result})
+                    advice = self.advisor.suggest_mitigations(
+                        pcs_result["violations"],
+                        {"mission_id": mission.id, "remaining_tasks": len(remaining),
+                         "vehicle_id": vehicle_id, "telemetry": telemetry},
+                    )
+                    self._log_event(db, mission.id, "llm_advice", "llm", advice)
+                    mission.state = MissionState.PAUSED
+                    db.commit()
+                    self._paused[mission.id] = True
+                    logger.warning("Mission %s paused due to constraint violation", mission.id)
+
+        self._log_event(db, mission.id, "task_timeout", "system", {
+            "task_order_index": task_row.order_index,
+            "vehicle_id": vehicle_id,
+            "elapsed": elapsed,
+        })
+        return False
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    def _touch_heartbeat(self, db: Session, mission_id: str):
+        """Update the mission's last_heartbeat timestamp."""
+        from backend.models import MissionV2 as Mission
+        try:
+            m = db.query(Mission).filter(Mission.id == mission_id).first()
+            if m:
+                m.last_heartbeat = datetime.utcnow()
+                db.commit()
+        except Exception:
+            logger.exception("Heartbeat update failed for %s", mission_id)
+
+    def _ensure_task_row(self, db: Session, mission_id: str, task_def: Dict[str, Any]) -> MissionTask:
+        existing = db.query(MissionTask).filter(
+            MissionTask.mission_id == mission_id,
+            MissionTask.order_index == task_def["order_index"],
+        ).first()
+        if existing:
+            return existing
+        row = MissionTask(
+            id=task_def.get("id"),
+            mission_id=mission_id,
+            order_index=task_def["order_index"],
+            task_type=task_def["task_type"],
+            parameters=task_def.get("parameters", {}),
+            depends_on=task_def.get("depends_on", []),
+            state=TaskState.PENDING,
+        )
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+        return row
+
+    async def _send_vehicle_command(self, vehicle_id: str, command: str,
+                                     parameters: Dict[str, Any], token: str) -> bool:
+        url = f"{self.api_base}/sim/vehicles/{vehicle_id}/command"
+        headers = {"Authorization": f"Bearer {token}"}
+        body = {"command": command, "parameters": parameters}
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                r = await client.post(url, json=body, headers=headers)
+                return r.status_code == 200
+        except Exception as e:
+            logger.error("Failed to send command: %s", e)
+            return False
+
+    async def _get_telemetry(self, vehicle_id: str, token: str) -> Optional[Dict[str, Any]]:
+        url = f"{self.api_base}/sim/vehicles/{vehicle_id}/telemetry"
+        headers = {"Authorization": f"Bearer {token}"}
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                r = await client.get(url, headers=headers)
+                if r.status_code == 200:
+                    return r.json()
+        except Exception as e:
+            logger.error("Telemetry fetch failed: %s", e)
+        return None
+
+    def _log_event(self, db: Session, mission_id: str, event_type: str,
+                   actor: str, details: Dict[str, Any]):
+        evt = MissionEvent(
+            mission_id=mission_id,
+            event_type=event_type,
+            actor=actor,
+            details=details,
+        )
+        db.add(evt)
+        db.commit()
+
+
+    def _close_decision_chains(
+        self,
+        db: Session,
+        mission_id: str,
+        summary: str,
+        payload: dict = None,
+    ) -> None:
+        """
+        Close any open decision chains for this mission.
+
+        Idempotent: if a chain is already closed, it is skipped. This
+        means the helper can be safely called from multiple terminal
+        paths without double-closing.
+        """
+        try:
+            chains = decision_audit_service.list_chains(
+                db=db, mission_id=mission_id, limit=5,
+            )
+            for chain in chains["items"]:
+                if not decision_audit_service.is_closed(db, chain["decision_id"]):
+                    decision_audit_service.close_chain(
+                        db=db,
+                        decision_id=chain["decision_id"],
+                        summary=summary,
+                        payload=payload or {"mission_id": mission_id},
+                    )
+        except Exception:
+            logger.exception(
+                "Failed to close decision chain for mission %s", mission_id
+            )
+    def _fail_mission(self, db: Session, mission: Mission, reason: str):
+        mission.state = MissionState.FAILED
+        mission.error_message = reason
+        mission.completed_at = datetime.utcnow()
+        db.commit()
+        self._log_event(db, mission.id, "mission_failed", "system", {"reason": reason})
+        AuditLogger.log("MISSION_FAILED", {"mission_id": mission.id, "reason": reason})
+
+        self._close_decision_chains(
+            db=db,
+            mission_id=mission.id,
+            summary=f"Mission failed: {reason}",
+            payload={"reason": reason, "final_state": "failed"},
+        )
+
+
+    # ------------------------------------------------------------------
+    # Abort + DB state transition (safe to call whether or not the
+    # mission is currently running)
+    # ------------------------------------------------------------------
+    def abort_and_update_state(self, mission_id: str) -> dict:
+        """Set the abort flag and transition the mission to ABORTED immediately."""
+        self._aborted[mission_id] = True
+        self._paused[mission_id] = False   # unpause so the loop can exit
+
+        from backend.database import SessionLocal
+        from backend.models import (
+            MissionV2 as Mission, MissionEventV2 as MissionEvent,
+            MissionState,
+        )
+
+        db = SessionLocal()
+        result = {"mission_id": mission_id, "previous_state": None, "new_state": None}
+        try:
+            mission = db.query(Mission).filter(Mission.id == mission_id).first()
+            if not mission:
+                result["error"] = "Mission not found"
+                return result
+
+            result["previous_state"] = mission.state.value
+
+            # Only transition missions that are in-flight
+            terminal = (MissionState.COMPLETED, MissionState.FAILED, MissionState.ABORTED)
+            if mission.state in terminal:
+                result["note"] = "Mission already in terminal state"
+                result["new_state"] = mission.state.value
+                return result
+
+            mission.state = MissionState.ABORTED
+            mission.completed_at = datetime.utcnow()
+            mission.error_message = "Aborted by operator"
+
+            db.add(MissionEvent(
+                mission_id=mission.id,
+                event_type="mission_aborted",
+                actor="operator",
+                details={"aborted_by_state": result["previous_state"]},
+            ))
+            db.commit()
+            result["new_state"] = "aborted"
+            AuditLogger.log("MISSION_ABORTED", {"mission_id": mission_id})
+
+            # Close any open decision chains with the abort outcome
+            self._close_decision_chains(
+                db=db,
+                mission_id=mission_id,
+                summary="Mission aborted by operator (external API)",
+                payload={
+                    "final_state": "aborted",
+                    "aborted_by": "operator",
+                    "previous_state": result["previous_state"],
+                },
+            )
+        except Exception as e:
+            logger.exception("Abort failed for %s", mission_id)
+            db.rollback()
+            result["error"] = str(e)
+        finally:
+            db.close()
+        return result
+
+
+    # ------------------------------------------------------------------
+    # Phase 8.3 — swarm policy evaluation
+    # ------------------------------------------------------------------
+    def evaluate_swarm_policy(
+        self,
+        mission_id: str,
+        telemetry_by_vehicle: Dict[str, Dict[str, Any]],
+        comms_last_seen: Dict[str, float],
+        now: float,
+        ground_origin: Optional[Dict[str, float]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Evaluate swarm policy for the fleet that contains this mission's
+        vehicles. Returns a list of PolicyAction dicts. The caller is
+        responsible for turning them into commands + audit nodes.
+        """
+        db = SessionLocal()
+        try:
+            mission = db.query(Mission).filter(Mission.id == mission_id).first()
+            if not mission:
+                return []
+            assigned = set(mission.assigned_vehicles or [])
+        finally:
+            db.close()
+
+        # Find the fleet that overlaps this mission's vehicles
+        fleet = None
+        for f in fleet_registry.all():
+            if set(f.get_vehicle_ids()) & assigned:
+                fleet = f
+                break
+
+        if fleet is None:
+            return []
+
+        # Recent effector events come from the mission's own event log
+        effector_events: List[Dict[str, Any]] = []
+        db = SessionLocal()
+        try:
+            recent = (
+                db.query(MissionEvent)
+                .filter(
+                    MissionEvent.mission_id == mission_id,
+                    MissionEvent.event_type == "effector_fired",
+                )
+                .order_by(MissionEvent.timestamp.desc())
+                .limit(20)
+                .all()
+            )
+            for e in recent:
+                d = e.details or {}
+                ts = e.timestamp.timestamp() if e.timestamp else 0.0
+                effector_events.append({
+                    "vehicle_id": d.get("vehicle_id"),
+                    "effector_id": d.get("effector_id"),
+                    "timestamp": ts,
+                })
+        finally:
+            db.close()
+
+        actions = self.swarm_policy.evaluate(
+            fleet=fleet,
+            telemetry=telemetry_by_vehicle,
+            comms_last_seen=comms_last_seen,
+            now=now,
+            active_effector_events=effector_events,
+            ground_origin=ground_origin,
+        )
+
+        # Log each action as a mission event AND append to the fleet
+        # event buffer so the Fleet page feed sees it immediately.
+        if actions:
+            for a in actions:
+                fleet_event_buffer.append(
+                    fleet_id=fleet.id,
+                    kind=a.kind,
+                    vehicle_id=a.vehicle_id,
+                    reason=a.reason,
+                    details=a.parameters,
+                    actor="swarm_policy",
+                )
+            db = SessionLocal()
+            try:
+                for a in actions:
+                    self._log_event(
+                        db, mission_id, "swarm_policy_action", "system", a.to_dict(),
+                    )
+                    # Append to any open decision chain
+                    try:
+                        chains = decision_audit_service.list_chains(
+                            db=db, mission_id=mission_id, limit=5,
+                        )
+                        for chain in chains["items"]:
+                            if not decision_audit_service.is_closed(
+                                db, chain["decision_id"],
+                            ):
+                                decision_audit_service.append_node(
+                                    db=db,
+                                    decision_id=chain["decision_id"],
+                                    node_type=NODE_EXECUTION,
+                                    summary=f"Swarm policy: {a.kind} on {a.vehicle_id}",
+                                    payload=a.to_dict(),
+                                )
+                    except Exception:
+                        logger.exception("failed to append swarm policy node")
+            finally:
+                db.close()
+
+        return [a.to_dict() for a in actions]
+
+    # ------------------------------------------------------------------
+    # Phase 8.4 — reallocation request API
+    # ------------------------------------------------------------------
+    def request_reallocation(self, mission_id: str, reason: str) -> bool:
+        """
+        Signal that a mission should re-run its allocation before the
+        next task boundary. Returns True if the mission is running.
+
+        This is the request layer. The re-dispatch itself happens in
+        _run_vehicle_plan when the flag is present. Full mid-flight
+        re-execution (dropping already-running tasks and re-issuing
+        commands) is a Phase 8.4 follow-up.
+        """
+        if mission_id not in self._running_missions:
+            return False
+
+        self._reallocation_requests[mission_id] = {
+            "reason": reason,
+            "requested_at": datetime.utcnow().isoformat(),
+        }
+        logger.info(
+            "Reallocation requested for mission %s: %s", mission_id, reason,
+        )
+        return True
+
+    def is_reallocation_pending(self, mission_id: str) -> bool:
+        return mission_id in self._reallocation_requests
+
+
+# Module-level singleton
+mce_service = MCEService()

@@ -55,11 +55,20 @@ class FleetEventBuffer:
         reason: str,
         details: Optional[Dict[str, Any]] = None,
         actor: str = "swarm_policy",
+        id: Optional[str] = None,
+        ts: Optional[float] = None,
     ) -> FleetEvent:
+        """
+        Append an event.
+
+        `id` and `ts` are optional. When rehydrating from the DB,
+        pass both so the buffer's entries match the persisted rows.
+        Normal callers leave them unset — a fresh UUID + now() is used.
+        """
         ev = FleetEvent(
-            id=str(uuid.uuid4()),
+            id=id or str(uuid.uuid4()),
             fleet_id=fleet_id,
-            ts=time.time(),
+            ts=ts if ts is not None else time.time(),
             kind=kind,
             vehicle_id=vehicle_id,
             reason=reason,

@@ -26,6 +26,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"[startup] Vehicle rehydration failed: {e}", flush=True)
 
+    # Startup: rehydrate fleets from DB
+    try:
+        from backend.services.fleet_service import fleet_service
+        fleet_count = fleet_service.load_all()
+        print(f"[startup] Rehydrated {fleet_count} fleets from DB", flush=True)
+    except Exception as e:
+        print(f"[startup] Fleet rehydration failed: {e}", flush=True)
+
     # Startup: seed built-in policies (idempotent)
     try:
         from backend.services.policy_service import policy_service

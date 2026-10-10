@@ -900,8 +900,9 @@ class MCEService:
         # Log each action as a mission event AND append to the fleet
         # event buffer so the Fleet page feed sees it immediately.
         if actions:
+            from backend.services.fleet_service import fleet_service
             for a in actions:
-                fleet_event_buffer.append(
+                fleet_service.append_event(
                     fleet_id=fleet.id,
                     kind=a.kind,
                     vehicle_id=a.vehicle_id,
