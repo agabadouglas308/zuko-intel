@@ -461,16 +461,22 @@ class MCEService:
                 "vehicle_id": vehicle_id,
             })
 
-            # Phase 8.4 — check for a pending reallocation request at
-            # the task boundary. This is the safe point to re-read the
-            # allocation. For now we log it; a follow-up will use it to
-            # swap which vehicle runs the remaining tasks.
+            # Phase 8.4 — consume any pending reallocation request at
+            # the task boundary and, if a healthy alternate vehicle
+            # exists, hand off the remaining tasks to it.
             if mission.id in self._reallocation_requests:
                 request = self._reallocation_requests.pop(mission.id)
-                self._log_event(
-                    db, mission.id, "reallocation_consumed", "system",
-                    {"vehicle_id": vehicle_id, **request},
+                handoff = await self._attempt_handoff(
+                    db, mission, vehicle_id, request,
                 )
+                if handoff:
+                    # Return False so the caller stops executing this
+                    # vehicle's plan; the new vehicle is now responsible
+                    # for the remaining tasks.
+                    self._log_event(
+                        db, mission.id, "reallocation_executed", "system", handoff,
+                    )
+                    return False
 
         return True
 

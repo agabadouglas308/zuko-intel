@@ -19,3 +19,4 @@ __all__ = [
     "PolicyAction",
     "SwarmPolicyEngine",
 ]
+from src.fleet import scenarios
