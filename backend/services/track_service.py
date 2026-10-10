@@ -98,6 +98,7 @@ class TrackService:
         object_class: Optional[str] = None,
         limit: int = 100,
         ranked: bool = True,
+        since_minutes: Optional[int] = None,
     ) -> List[Track]:
         """
         Query tracks. By default, filters to active and ranks by score.
@@ -107,10 +108,21 @@ class TrackService:
             q = db.query(TrackModel)
             if status:
                 q = q.filter(TrackModel.status == status)
-            elif status is None:
-                q = q.filter(TrackModel.status.in_(list(ACTIVE_STATUSES)))
+            else:
+                # Default view: active tracks (new/tracking/engaged) PLUS
+                # lost. "Where did the target go" is a real operational
+                # question — LOST tracks still carry the last known
+                # position and are worth showing. Resolved and dismissed
+                # stay hidden unless explicitly requested.
+                default_statuses = list(ACTIVE_STATUSES) + ["lost"]
+                q = q.filter(TrackModel.status.in_(default_statuses))
             if object_class:
                 q = q.filter(TrackModel.object_class == object_class)
+
+            if since_minutes:
+                from datetime import datetime as _dt, timezone as _tz, timedelta as _td
+                cutoff = _dt.now(_tz.utc) - _td(minutes=since_minutes)
+                q = q.filter(TrackModel.last_seen >= cutoff)
 
             rows = q.order_by(TrackModel.last_seen.desc()).limit(limit).all()
             tracks = [self._row_to_track(r) for r in rows]

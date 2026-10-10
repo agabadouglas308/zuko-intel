@@ -25,10 +25,12 @@ async def list_tracks(
     object_class: Optional[str] = None,
     limit: int = Query(100, ge=1, le=500),
     ranked: bool = Query(True),
+    since_minutes: Optional[int] = Query(None, ge=1, le=10080),
     current_user: User = Depends(get_current_user),
 ):
     tracks = track_service.list_tracks(
-        status=status, object_class=object_class, limit=limit, ranked=ranked,
+        status=status, object_class=object_class, limit=limit,
+        ranked=ranked, since_minutes=since_minutes,
     )
     return {
         "count": len(tracks),
