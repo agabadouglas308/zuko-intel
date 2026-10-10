@@ -15,6 +15,23 @@ from typing import Dict, Any, List, Optional
 from src.capability.translator import command_translator, TranslationError
 
 
+# Task types that dispatch an effector. The PCS validates these
+# against the vehicle's declared EffectorProfile(s) and the mission's
+# authorization tier.
+EFFECTOR_TASK_TYPES = {
+    "rf_jam",
+    "gnss_spoof",
+    "protocol_takeover",
+    "laser_dazzle",
+    "hpm",
+    "net_capture",
+    "non_kinetic_intercept",
+    "kinetic_intercept",
+    "warn_acoustic",
+    "warn_visual",
+}
+
+
 class MissionPCS:
     # Conservative energy model: Wh per meter of horizontal travel,
     # and Wh per meter of vertical climb. Tuned for a light quadcopter.
@@ -141,6 +158,15 @@ class MissionPCS:
                         f"{capability_profile.mobility}: {e}"
                     )
 
+        # 5c. Effector validation (Phase 7)
+        # If the plan fires effectors, the profile must declare them
+        # and the mission must carry an authorization tier high enough
+        # for each effector's declared minimum. Prohibitions also apply.
+        if capability_profile is not None:
+            self._check_effector_constraints(
+                plan, capability_profile, constraints, violations,
+            )
+
         # 6. Airspace constraints (airports, restricted zones)
         airspace = constraints.get("airspace")
         if airspace:
@@ -241,6 +267,89 @@ class MissionPCS:
             "estimated_remaining_energy_wh": round(energy_wh, 2),
             "battery_margin_pct": round(margin_pct, 2),
         }
+
+    def _check_effector_constraints(
+        self,
+        plan: List[Dict[str, Any]],
+        profile,
+        constraints: Dict[str, Any],
+        violations: List[str],
+    ) -> None:
+        """
+        Validate every effector task in the plan against:
+          - the vehicle's declared EffectorProfile(s)
+          - the mission's authorization tier
+          - the effector's immutable prohibitions
+
+        Missing authorization_tier is treated as tier 0 (strictest):
+        no effector above tier 0 can run without an explicit tier.
+        """
+        auth_tier = int(constraints.get("authorization_tier", 0))
+        target_class = str(constraints.get("target_class", "unknown")).lower()
+        in_civilian_airspace = bool(
+            constraints.get("target_in_civilian_airspace", False)
+        )
+
+        for task in plan:
+            ttype = str(task.get("task_type", "")).lower()
+            params = task.get("parameters", {}) or {}
+
+            # Resolve the effector id
+            if ttype == "non_kinetic_intercept":
+                effector_id = str(params.get("effect", "")).lower()
+                if not effector_id:
+                    violations.append(
+                        f"Task {task.get('order_index', '?')} "
+                        f"(non_kinetic_intercept) missing 'effect' parameter"
+                    )
+                    continue
+            elif ttype in EFFECTOR_TASK_TYPES:
+                effector_id = ttype
+            else:
+                continue
+
+            # Look up on the profile
+            effector = profile.get_effector(effector_id)
+            if effector is None:
+                available = [e.id for e in profile.effectors]
+                violations.append(
+                    f"Task {task.get('order_index', '?')} fires effector "
+                    f"'{effector_id}' but vehicle '{profile.mobility}' does "
+                    f"not carry it. Available: {available or ['none']}"
+                )
+                continue
+
+            # Authorization tier check
+            if effector.min_authorization_tier > auth_tier:
+                violations.append(
+                    f"Task {task.get('order_index', '?')} fires "
+                    f"'{effector_id}' which requires authorization tier "
+                    f">= {effector.min_authorization_tier}, mission tier is "
+                    f"{auth_tier}"
+                )
+
+            # Prohibition checks
+            for prohibition in effector.prohibitions:
+                p = str(prohibition).lower()
+                if p == "personnel" and target_class in ("person", "personnel", "human"):
+                    violations.append(
+                        f"Effector '{effector_id}' prohibits use against "
+                        f"personnel, but target_class is '{target_class}'"
+                    )
+                elif p == "civilian_airspace" and in_civilian_airspace:
+                    violations.append(
+                        f"Effector '{effector_id}' prohibits use in civilian "
+                        f"airspace, but the mission context is civilian airspace"
+                    )
+
+            # Kinetic effector requires an explicit authorizer
+            if effector.category == "kinetic":
+                if not params.get("authorized_by"):
+                    violations.append(
+                        f"Kinetic effector '{effector_id}' requires "
+                        f"'authorized_by' (human authorizer identity). "
+                        f"No autonomous kinetic action permitted."
+                    )
 
     def _check_airspace(self, plan, airspace, violations):
         """Detect waypoint conflicts with airports and restricted zones."""

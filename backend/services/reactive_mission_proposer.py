@@ -215,6 +215,10 @@ class ReactiveMissionProposer:
             "min_battery_reserve_pct": 20.0,
             "battery_capacity_wh": 100.0,
             "mission_type": "response",
+            # Phase 7 — propagate the tier from the reaction policy so
+            # the PCS can validate effector authorizations.
+            "authorization_tier": int(proposal["tier"]),
+            "target_class": str(event.object_class or "unknown").lower(),
         }
         # Load the assigned vehicle's capability profile
         capability_profile = None

@@ -74,6 +74,25 @@ class CommandTranslator:
             return self._translate_contain(params, profile)
         if ttype == CommandPrimitive.OBSERVE.value:
             return self._translate_observe(params, profile)
+        if ttype == CommandPrimitive.FOLLOW.value:
+            return self._translate_follow(params, profile)
+        if ttype == CommandPrimitive.WARN_ACOUSTIC.value:
+            return self._translate_warn_acoustic(params, profile)
+        if ttype == CommandPrimitive.WARN_VISUAL.value:
+            return self._translate_warn_visual(params, profile)
+        if ttype == CommandPrimitive.NON_KINETIC_INTERCEPT.value:
+            return self._translate_non_kinetic_intercept(params, profile)
+        if ttype == CommandPrimitive.KINETIC_INTERCEPT.value:
+            return self._translate_kinetic_intercept(params, profile)
+        if ttype in (
+            CommandPrimitive.RF_JAM.value,
+            CommandPrimitive.GNSS_SPOOF.value,
+            CommandPrimitive.PROTOCOL_TAKEOVER.value,
+            CommandPrimitive.LASER_DAZZLE.value,
+            CommandPrimitive.HPM.value,
+            CommandPrimitive.NET_CAPTURE.value,
+        ):
+            return self._translate_effector(ttype, params, profile)
 
         raise TranslationError(f"Unknown task type: {ttype}")
 
@@ -187,6 +206,151 @@ class CommandTranslator:
             "observe",
             {"duration_s": params.get("duration_s", 30)},
             "passive observation",
+        )]
+
+    # ------------------------------------------------------------------
+    # Phase 7 — new effectors
+    # ------------------------------------------------------------------
+    def _translate_follow(self, params: Dict[str, Any], profile: CapabilityProfile) -> List[TranslatedCommand]:
+        """
+        Follow = navigate to a moving target's current position, then
+        loiter on station. A fixed-wing loiters; a quadcopter hovers.
+        """
+        x = float(params.get("x", 0.0))
+        y = float(params.get("y", 0.0))
+        z = float(params.get("z", 10.0))
+        mt = profile.mobility_type()
+
+        if mt == MobilityType.TOWER:
+            raise TranslationError("Tower cannot follow a target")
+
+        if mt == MobilityType.ROVER or mt == MobilityType.MARITIME:
+            return [TranslatedCommand(
+                "navigate", {"x": x, "y": y},
+                "ground/sea follow, no altitude",
+            )]
+
+        if mt == MobilityType.FIXED_WING:
+            return [
+                TranslatedCommand("navigate", {"x": x, "y": y, "z": z}, "fly-through target"),
+                TranslatedCommand(
+                    "loiter",
+                    {"x": x, "y": y, "radius_m": 50.0, "seconds": 30},
+                    "fixed-wing loiter on target",
+                ),
+            ]
+
+        # quadcopter
+        return [TranslatedCommand("navigate", {"x": x, "y": y, "z": z}, "follow target")]
+
+    def _translate_warn_acoustic(self, params: Dict[str, Any], profile: CapabilityProfile) -> List[TranslatedCommand]:
+        if "speaker" not in profile.actuators and not profile.supports("warn_acoustic"):
+            raise TranslationError(
+                f"Vehicle '{profile.mobility}' has no acoustic warning capability"
+            )
+        return [TranslatedCommand(
+            "warn_acoustic",
+            {"intensity": params.get("intensity", "high")},
+            "acoustic warning only (speaker/LRAD)",
+        )]
+
+    def _translate_warn_visual(self, params: Dict[str, Any], profile: CapabilityProfile) -> List[TranslatedCommand]:
+        if "light" not in profile.actuators and not profile.supports("warn_visual"):
+            raise TranslationError(
+                f"Vehicle '{profile.mobility}' has no visual warning capability"
+            )
+        return [TranslatedCommand(
+            "warn_visual",
+            {"pattern": params.get("pattern", "strobe")},
+            "visual warning only (strobe/beacon)",
+        )]
+
+    def _translate_non_kinetic_intercept(
+        self, params: Dict[str, Any], profile: CapabilityProfile
+    ) -> List[TranslatedCommand]:
+        """
+        Umbrella command. The `effect` parameter picks the actual
+        effector. The profile must declare it via an EffectorProfile.
+        """
+        effect = str(params.get("effect", "")).lower()
+        if not effect:
+            raise TranslationError("non_kinetic_intercept requires an 'effect' parameter")
+
+        # The effect name maps 1:1 to an effector ID on the profile.
+        if not profile.has_effector(effect):
+            available = [e.id for e in profile.effectors]
+            raise TranslationError(
+                f"Vehicle '{profile.mobility}' does not carry effector '{effect}'. "
+                f"Available: {available or ['none']}"
+            )
+
+        effector = profile.get_effector(effect)
+        return [TranslatedCommand(
+            effect,  # the emitted command IS the effector id
+            {
+                "standoff_m": float(params.get("standoff_m", 20.0)),
+                "duration_s": int(params.get("duration_s", 15)),
+                "target": params.get("target"),
+            },
+            f"non-kinetic intercept via {effector.category} ({effector.lethality})",
+        )]
+
+    def _translate_effector(
+        self, ttype: str, params: Dict[str, Any], profile: CapabilityProfile
+    ) -> List[TranslatedCommand]:
+        """
+        Direct effector commands (rf_jam, gnss_spoof, etc.). Same
+        validation path as the umbrella: the profile must declare the
+        effector by ID.
+        """
+        if not profile.has_effector(ttype):
+            available = [e.id for e in profile.effectors]
+            raise TranslationError(
+                f"Vehicle '{profile.mobility}' does not carry effector '{ttype}'. "
+                f"Available: {available or ['none']}"
+            )
+        effector = profile.get_effector(ttype)
+        return [TranslatedCommand(
+            ttype,
+            {
+                "standoff_m": float(params.get("standoff_m", 20.0)),
+                "duration_s": int(params.get("duration_s", 15)),
+                "target": params.get("target"),
+            },
+            f"{effector.category} effector ({effector.lethality})",
+        )]
+
+    def _translate_kinetic_intercept(
+        self, params: Dict[str, Any], profile: CapabilityProfile
+    ) -> List[TranslatedCommand]:
+        """
+        Kinetic effector. Architecturally gated: the profile must
+        declare a KineticEffectorProfile, AND the caller must supply
+        an `authorized_by` field (an operator identity). Without both,
+        translation raises.
+
+        The decision chain will record which operator authorized this.
+        There is no path from policy to kinetic without a human.
+        """
+        if not profile.has_effector("kinetic_intercept"):
+            raise TranslationError(
+                "Vehicle does not carry a kinetic effector. "
+                "Kinetic effectors must be explicitly declared in the profile."
+            )
+        authorized_by = params.get("authorized_by")
+        if not authorized_by:
+            raise TranslationError(
+                "kinetic_intercept requires 'authorized_by' — the identity of "
+                "the human authorizer. No autonomous kinetic action is permitted."
+            )
+        return [TranslatedCommand(
+            "kinetic_intercept",
+            {
+                "target": params.get("target"),
+                "authorized_by": authorized_by,
+                "authorization_ts": params.get("authorization_ts"),
+            },
+            f"kinetic intercept AUTHORIZED BY {authorized_by}",
         )]
 
     # ------------------------------------------------------------------

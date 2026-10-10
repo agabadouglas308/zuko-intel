@@ -42,6 +42,7 @@ NODE_PLAN = "plan"
 NODE_PCS = "pcs"
 NODE_APPROVAL = "approval"
 NODE_EXECUTION = "execution"
+NODE_EFFECTOR = "effector"
 NODE_OUTCOME = "outcome"
 
 VALID_NODE_TYPES = {
@@ -52,6 +53,7 @@ VALID_NODE_TYPES = {
     NODE_PCS,
     NODE_APPROVAL,
     NODE_EXECUTION,
+    NODE_EFFECTOR,
     NODE_OUTCOME,
 }
 
@@ -166,6 +168,52 @@ class DecisionAuditService:
             summary=summary,
             payload=payload,
             actor=actor or "system",
+        )
+
+    # ------------------------------------------------------------------
+    # Effector recording
+    # ------------------------------------------------------------------
+    def append_effector_node(
+        self,
+        db: Session,
+        decision_id: str,
+        effector_id: str,
+        effector_category: str,
+        effector_lethality: str,
+        authorization_tier: int,
+        target: Optional[Dict[str, Any]] = None,
+        authorized_by: Optional[str] = None,
+        authorization_ts: Optional[str] = None,
+        actor: Optional[str] = None,
+    ) -> DecisionRecord:
+        """
+        Record a specific effector being fired.
+
+        - effector_id:       e.g. "rf_jam", "net_capture", "kinetic_intercept"
+        - effector_category: electronic | directed_energy | cyber | physical | kinetic
+        - effector_lethality: reversible | non_lethal | lethal_to_equipment | lethal
+        - authorization_tier: 0-7 from the reaction policy ladder
+        - authorized_by:     human identity (required for kinetic)
+        """
+        summary = f"Effector fired: {effector_id} ({effector_category})"
+        if authorized_by:
+            summary += f" — authorized by {authorized_by}"
+
+        return self.append_node(
+            db=db,
+            decision_id=decision_id,
+            node_type=NODE_EFFECTOR,
+            summary=summary,
+            payload={
+                "effector_id": effector_id,
+                "category": effector_category,
+                "lethality": effector_lethality,
+                "authorization_tier": authorization_tier,
+                "target": target or {},
+                "authorized_by": authorized_by,
+                "authorization_ts": authorization_ts,
+            },
+            actor=actor or authorized_by or "system",
         )
 
     # ------------------------------------------------------------------

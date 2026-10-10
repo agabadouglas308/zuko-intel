@@ -31,6 +31,7 @@ class MobilityType(str, Enum):
 # ---------------------------------------------------------------------------
 
 class CommandPrimitive(str, Enum):
+    # Movement / flight
     TAKEOFF = "takeoff"
     NAVIGATE = "navigate"
     HOVER = "hover"
@@ -39,9 +40,28 @@ class CommandPrimitive(str, Enum):
     STOP = "stop"
     RTL = "rtl"
     ABORT = "abort"
-    WARN = "warn"
-    CONTAIN = "contain"
+
+    # Non-kinetic, reversible
     OBSERVE = "observe"
+    FOLLOW = "follow"                    # track / shadow a moving target
+    WARN = "warn"                        # bundled acoustic + visual (back-compat)
+    WARN_ACOUSTIC = "warn_acoustic"      # speaker / LRAD only
+    WARN_VISUAL = "warn_visual"          # strobe / light only
+    CONTAIN = "contain"                  # physical interposition
+
+    # Non-kinetic effectors (fire a specific device)
+    RF_JAM = "rf_jam"                    # sever C2 link
+    GNSS_SPOOF = "gnss_spoof"            # feed false position
+    PROTOCOL_TAKEOVER = "protocol_takeover"  # hijack control link
+    LASER_DAZZLE = "laser_dazzle"        # blind optical sensors
+    HPM = "hpm"                          # high-power microwave
+    NET_CAPTURE = "net_capture"          # physical entanglement
+
+    # Umbrella command — resolves to a specific effector via params
+    NON_KINETIC_INTERCEPT = "non_kinetic_intercept"
+
+    # Kinetic — defined but gated by policy; no path without human
+    KINETIC_INTERCEPT = "kinetic_intercept"
 
 
 # ---------------------------------------------------------------------------
@@ -51,32 +71,57 @@ class CommandPrimitive(str, Enum):
 MOBILITY_DEFAULT_COMMANDS: Dict[MobilityType, List[CommandPrimitive]] = {
     MobilityType.QUADCOPTER: [
         CommandPrimitive.TAKEOFF, CommandPrimitive.NAVIGATE,
-        CommandPrimitive.HOVER, CommandPrimitive.LAND,
+        CommandPrimitive.HOVER, CommandPrimitive.LOITER,
+        CommandPrimitive.LAND,
         CommandPrimitive.RTL, CommandPrimitive.ABORT,
-        CommandPrimitive.WARN, CommandPrimitive.CONTAIN,
-        CommandPrimitive.OBSERVE,
+        CommandPrimitive.OBSERVE, CommandPrimitive.FOLLOW,
+        CommandPrimitive.WARN,
+        CommandPrimitive.WARN_ACOUSTIC, CommandPrimitive.WARN_VISUAL,
+        CommandPrimitive.CONTAIN,
+        CommandPrimitive.RF_JAM, CommandPrimitive.GNSS_SPOOF,
+        CommandPrimitive.PROTOCOL_TAKEOVER,
+        CommandPrimitive.LASER_DAZZLE, CommandPrimitive.HPM,
+        CommandPrimitive.NET_CAPTURE,
+        CommandPrimitive.NON_KINETIC_INTERCEPT,
+        # KINETIC_INTERCEPT deliberately NOT in default — must be
+        # explicitly granted by a profile with a KineticEffectorProfile.
     ],
     MobilityType.FIXED_WING: [
         CommandPrimitive.TAKEOFF, CommandPrimitive.NAVIGATE,
         CommandPrimitive.LOITER,
         CommandPrimitive.LAND,
         CommandPrimitive.RTL, CommandPrimitive.ABORT,
-        CommandPrimitive.OBSERVE,
+        CommandPrimitive.OBSERVE, CommandPrimitive.FOLLOW,
+        CommandPrimitive.WARN,
+        CommandPrimitive.WARN_ACOUSTIC, CommandPrimitive.WARN_VISUAL,
+        CommandPrimitive.RF_JAM, CommandPrimitive.GNSS_SPOOF,
+        CommandPrimitive.LASER_DAZZLE, CommandPrimitive.HPM,
     ],
     MobilityType.ROVER: [
         CommandPrimitive.NAVIGATE, CommandPrimitive.STOP,
         CommandPrimitive.RTL,
-        CommandPrimitive.ABORT, CommandPrimitive.WARN,
-        CommandPrimitive.CONTAIN, CommandPrimitive.OBSERVE,
+        CommandPrimitive.ABORT,
+        CommandPrimitive.OBSERVE, CommandPrimitive.FOLLOW,
+        CommandPrimitive.WARN,
+        CommandPrimitive.WARN_ACOUSTIC, CommandPrimitive.WARN_VISUAL,
+        CommandPrimitive.CONTAIN,
+        CommandPrimitive.NET_CAPTURE,
+        CommandPrimitive.NON_KINETIC_INTERCEPT,
     ],
     MobilityType.MARITIME: [
         CommandPrimitive.NAVIGATE, CommandPrimitive.STOP,
         CommandPrimitive.RTL,
-        CommandPrimitive.ABORT, CommandPrimitive.WARN,
-        CommandPrimitive.OBSERVE,
+        CommandPrimitive.ABORT,
+        CommandPrimitive.OBSERVE, CommandPrimitive.FOLLOW,
+        CommandPrimitive.WARN,
+        CommandPrimitive.WARN_ACOUSTIC, CommandPrimitive.WARN_VISUAL,
     ],
     MobilityType.TOWER: [
-        CommandPrimitive.OBSERVE, CommandPrimitive.WARN,
+        CommandPrimitive.OBSERVE,
+        CommandPrimitive.WARN,
+        CommandPrimitive.WARN_ACOUSTIC, CommandPrimitive.WARN_VISUAL,
+        CommandPrimitive.RF_JAM, CommandPrimitive.GNSS_SPOOF,
+        CommandPrimitive.LASER_DAZZLE, CommandPrimitive.HPM,
     ],
     MobilityType.UNKNOWN: [
         CommandPrimitive.OBSERVE,
@@ -87,6 +132,38 @@ MOBILITY_DEFAULT_COMMANDS: Dict[MobilityType, List[CommandPrimitive]] = {
 # ---------------------------------------------------------------------------
 # Profile
 # ---------------------------------------------------------------------------
+
+@dataclass
+class EffectorProfile:
+    """
+    Declares a physical non-kinetic or kinetic effector a vehicle carries.
+
+    The PCS uses this to validate that:
+      - the vehicle actually has the effector being fired
+      - the engagement's authorization tier meets min_authorization_tier
+      - no immutable prohibition is violated
+    """
+    id: str                          # e.g. "rf_jammer", "net_capture", "laser_dazzler"
+    category: str                    # "electronic" | "directed_energy" | "cyber" | "physical" | "kinetic"
+    lethality: str                   # "reversible" | "non_lethal" | "lethal_to_equipment" | "lethal"
+    min_authorization_tier: int      # 0-7, matches reaction policy ladder
+    range_m: float = 0.0
+    prohibitions: List[str] = field(default_factory=list)
+
+    def to_dict(self):
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data):
+        return cls(
+            id=str(data.get("id", "")),
+            category=str(data.get("category", "unknown")),
+            lethality=str(data.get("lethality", "unknown")),
+            min_authorization_tier=int(data.get("min_authorization_tier", 5)),
+            range_m=float(data.get("range_m", 0.0)),
+            prohibitions=list(data.get("prohibitions", [])),
+        )
+
 
 @dataclass
 class CapabilityProfile:
@@ -108,6 +185,7 @@ class CapabilityProfile:
     health_signals: List[str] = field(default_factory=lambda: ["gps", "imu", "motor"])
 
     commands: List[str] = field(default_factory=list)
+    effectors: List["EffectorProfile"] = field(default_factory=list)
 
     # ------------------------------------------------------------------
     # Factory helpers
@@ -152,16 +230,40 @@ class CapabilityProfile:
                 mt = MobilityType.UNKNOWN
             profile.commands = [c.value for c in MOBILITY_DEFAULT_COMMANDS.get(mt, [])]
 
+        # Effectors: parse the declarative list (may be empty)
+        raw_effectors = data.get("effectors") or []
+        profile.effectors = []
+        for e in raw_effectors:
+            if isinstance(e, EffectorProfile):
+                profile.effectors.append(e)
+            elif isinstance(e, dict):
+                profile.effectors.append(EffectorProfile.from_dict(e))
+
         return profile
 
     def to_dict(self) -> Dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        d["effectors"] = [e.to_dict() for e in self.effectors]
+        return d
 
     # ------------------------------------------------------------------
     # Query helpers
     # ------------------------------------------------------------------
     def supports(self, command: str) -> bool:
         return command in self.commands
+
+    def has_effector(self, effector_id: str) -> bool:
+        """True if this vehicle declares a specific effector."""
+        return any(e.id == effector_id for e in self.effectors)
+
+    def get_effector(self, effector_id: str) -> Optional["EffectorProfile"]:
+        for e in self.effectors:
+            if e.id == effector_id:
+                return e
+        return None
+
+    def effectors_by_category(self, category: str) -> List["EffectorProfile"]:
+        return [e for e in self.effectors if e.category == category]
 
     def mobility_type(self) -> MobilityType:
         try:

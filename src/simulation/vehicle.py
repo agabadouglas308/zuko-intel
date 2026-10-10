@@ -78,6 +78,9 @@ class VehicleSimulator:
         # Filtered estimate state (persists across ticks)
         self._prev_estimate = None
 
+        # Most recent effector fired (Phase 7 — for tests + telemetry)
+        self.last_effector: Optional[Dict[str, Any]] = None
+
         # Parameters
         self.max_horiz_speed = 10.0   # m/s
         self.max_vert_speed = 3.0     # m/s
@@ -229,6 +232,28 @@ class VehicleSimulator:
             self.target = [self.position[0], self.position[1], 0.0]
             self.status = "landing"
             return {"ok": True, "status": self.status}
+
+        # Effector commands (Phase 7) — the simulator records what was
+        # fired, but does not simulate the physical effect. Real
+        # backends will.
+        EFFECTOR_COMMANDS = {
+            "rf_jam", "gnss_spoof", "protocol_takeover",
+            "laser_dazzle", "hpm", "net_capture",
+            "non_kinetic_intercept", "kinetic_intercept",
+            "warn_acoustic", "warn_visual",
+        }
+        if cmd in EFFECTOR_COMMANDS:
+            self.last_effector = {
+                "id": cmd,
+                "parameters": params or {},
+                "timestamp": time.time(),
+            }
+            return {
+                "ok": True,
+                "status": self.status,
+                "effector": cmd,
+                "note": "simulator recorded effector (physical effect not simulated)",
+            }
 
         if cmd == "reset":
             self.position = list(self.home)
