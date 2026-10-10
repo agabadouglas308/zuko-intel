@@ -13,6 +13,7 @@ import PoliciesList from './pages/PoliciesList'
 import PolicyDetail from './pages/PolicyDetail'
 import Vehicles from './pages/Vehicles'
 import Fleet from './pages/Fleet'
+import ThreatMap from './pages/ThreatMap'
 import Perception from './pages/Perception'
 import PerceptionDetail from './pages/PerceptionDetail'
 
@@ -37,6 +38,7 @@ export default function App() {
             <Route path="/missions/:id/debrief" element={<MissionDebrief />} />
             <Route path="/vehicles" element={<Vehicles />} />
             <Route path="/fleet" element={<Fleet />} />
+            <Route path="/threat-map" element={<ThreatMap />} />
             <Route path="/perception" element={<Perception />} />
             <Route path="/perception/:id" element={<PerceptionDetail />} />
             <Route path="/decision-audit" element={<DecisionChains />} />

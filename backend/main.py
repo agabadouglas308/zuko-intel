@@ -63,6 +63,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"[startup] Perception watcher failed to start: {e}", flush=True)
 
+    # Launch track maintenance
+    try:
+        from backend.services.track_maintenance import track_maintenance
+        await track_maintenance.start()
+        print("[startup] Track maintenance started", flush=True)
+    except Exception as e:
+        print(f"[startup] Track maintenance failed to start: {e}", flush=True)
+
     # Launch the simulation tick loop
     task = asyncio.create_task(simulation_manager.start_loop(tick_interval=0.1))
     try:
@@ -70,6 +78,11 @@ async def lifespan(app: FastAPI):
     finally:
         # Shutdown
         await perception_watcher.stop()
+        try:
+            from backend.services.track_maintenance import track_maintenance
+            await track_maintenance.stop()
+        except Exception:
+            pass
         simulation_manager.stop()
         task.cancel()
         try:

@@ -17,6 +17,8 @@ Non-responsibilities (deliberately):
 The pipeline is a producer. Everything downstream already exists.
 """
 import logging
+import math
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
@@ -28,6 +30,28 @@ from src.perception.projector import CameraPose, PixelToLocalProjector
 from src.perception.sources.base import FrameSource
 
 logger = logging.getLogger("perception.pipeline")
+
+
+# ---------------------------------------------------------------------------
+# Geographic origin — mirrors backend/config.py SIM_ORIGIN_*
+# ---------------------------------------------------------------------------
+_M_PER_DEG_LAT = 111320.0
+
+
+def _local_ned_to_wgs84(x_east: float, y_north: float, z_up: float) -> Dict[str, float]:
+    """
+    Convert local NED (east, north, up) to WGS-84 using the same
+    origin the backend uses. Reads from the environment so the pipeline
+    and the backend stay in sync without a shared config file.
+    """
+    lat0 = float(os.getenv("SIM_ORIGIN_LAT", "51.5074"))
+    lng0 = float(os.getenv("SIM_ORIGIN_LNG", "-0.1278"))
+    alt0 = float(os.getenv("SIM_ORIGIN_ALT_MSL", "0.0"))
+
+    lat = lat0 + y_north / _M_PER_DEG_LAT
+    lng = lng0 + x_east / (_M_PER_DEG_LAT * math.cos(math.radians(lat0)))
+    alt_msl = alt0 + z_up
+    return {"lat": round(lat, 7), "lng": round(lng, 7), "alt_msl": round(alt_msl, 3)}
 
 
 # Fields that must be present in an event payload for POST /perception/events.
@@ -122,6 +146,15 @@ class PerceptionPipeline:
             payload["local_y"] = projected["y"]
             payload["local_z"] = projected["z"]
             self.stats.detections_projected += 1
+
+            # Also compute WGS-84 so tracks get lat/lng for proximity
+            # ranking and the Live Threat Map.
+            global_pt = _local_ned_to_wgs84(
+                projected["x"], projected["y"], projected["z"],
+            )
+            payload["lat"] = global_pt["lat"]
+            payload["lng"] = global_pt["lng"]
+            payload["alt_msl"] = global_pt["alt_msl"]
 
         return payload
 

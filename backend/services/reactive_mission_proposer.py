@@ -157,6 +157,13 @@ class ReactiveMissionProposer:
             except Exception:
                 logger.exception("Failed to append assessment/policy nodes")
 
+            # Phase 9.4 — link this chain to the track that owns the event
+            try:
+                from backend.services.track_service import track_service
+                track_service.correlate_chain(decision_id, event_id=event.id)
+            except Exception:
+                logger.exception("Failed to correlate chain to track")
+
         # 4. If the proposal is tier 0 or 1, no mission is created
         if proposal["tier"] < 2:
             AuditLogger.log("REACTIVE_PROPOSAL_LOW_TIER", {

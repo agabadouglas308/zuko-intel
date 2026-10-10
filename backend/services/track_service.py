@@ -167,6 +167,64 @@ class TrackService:
         return count
 
     # ------------------------------------------------------------------
+    # Decision chain correlation
+    # ------------------------------------------------------------------
+    def correlate_chain(self, decision_id: str, event_id: Optional[str] = None,
+                        track_id: Optional[str] = None) -> Optional[Track]:
+        """
+        Link a decision chain to a track. Called from the reactive
+        proposer when it starts a chain for an event that already
+        belongs to a track.
+
+        Either event_id or track_id must be provided. If event_id is
+        provided, the track is found by scanning for that event.
+        """
+        db = SessionLocal()
+        try:
+            row = None
+            if track_id:
+                row = db.query(TrackModel).filter(TrackModel.id == track_id).first()
+            elif event_id:
+                # JSON containment search — SQLite stores JSON as text,
+                # so we filter in Python for portability.
+                candidates = (
+                    db.query(TrackModel)
+                    .filter(TrackModel.event_ids.isnot(None))
+                    .all()
+                )
+                for r in candidates:
+                    if event_id in (r.event_ids or []):
+                        row = r
+                        break
+            if row is None:
+                return None
+            row.decision_id = decision_id
+            db.commit()
+            t = self._row_to_track(row)
+            track_registry.register(t)
+            return t
+        finally:
+            db.close()
+
+    def get_chain_for_track(self, track_id: str):
+        """
+        Return the decision chain for this track's decision_id, or None.
+        Delegates to the decision_audit_service.
+        """
+        t = self.get(track_id)
+        if not t or not t.decision_id:
+            return None
+        from backend.services.decision_audit_service import decision_audit_service
+        db = SessionLocal()
+        try:
+            nodes = decision_audit_service.get_chain(db, t.decision_id)
+            if not nodes:
+                return None
+            return decision_audit_service.chain_to_dict(nodes)
+        finally:
+            db.close()
+
+    # ------------------------------------------------------------------
     # Persistence internals
     # ------------------------------------------------------------------
     def _save(self, t: Track) -> None:
