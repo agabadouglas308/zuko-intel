@@ -128,6 +128,29 @@ class PerceptionService:
         db.add(event)
         db.commit()
         db.refresh(event)
+
+        # Phase 9 — associate with a track (create or update).
+        # Deferred import to avoid a circular dependency at module load.
+        try:
+            from backend.services.track_service import track_service
+            track_service.associate({
+                "id": event.id,
+                "timestamp": event.timestamp.timestamp() if event.timestamp else None,
+                "object_class": event.object_class,
+                "confidence": event.confidence,
+                "threat_level": event.threat_level,
+                "threat_score": event.threat_score,
+                "lat": event.lat, "lng": event.lng, "alt_msl": event.alt_msl,
+                "local_x": event.local_x, "local_y": event.local_y, "local_z": event.local_z,
+                "heading_deg": event.heading_deg, "speed_mps": event.speed_mps,
+                "sensor_id": event.sensor_id,
+            })
+        except Exception:
+            import logging
+            logging.getLogger("perception.service").exception(
+                "Track association failed for event %s", event.id,
+            )
+
         return event
 
     # ------------------------------------------------------------------

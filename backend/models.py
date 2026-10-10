@@ -410,3 +410,52 @@ class FleetEventModel(Base):
     reason = Column(Text, nullable=True)
     details = Column(JSON, nullable=True)
     actor = Column(String(40), nullable=False, default="swarm_policy")
+
+
+# ---------------------------------------------------------------------------
+# Tracks (Phase 9 — persistent object tracking)
+# ---------------------------------------------------------------------------
+
+class TrackModel(Base):
+    """
+    A persistent object being tracked across multiple detections.
+
+    event_ids and sensor_ids are stored as JSON lists. Tracks are small
+    and their contributing-event lists are bounded (last N events), so
+    a join table would add complexity without benefit.
+    """
+    __tablename__ = "tracks"
+
+    id = Column(String(36), primary_key=True)
+    object_class = Column(String(64), nullable=False, index=True)
+    status = Column(String(32), nullable=False, index=True)
+
+    first_seen = Column(DateTime(timezone=True), server_default=func.now())
+    last_seen = Column(DateTime(timezone=True), index=True)
+    update_count = Column(Integer, default=0)
+
+    threat_level = Column(String(32), nullable=True)
+    threat_score = Column(Float, default=0.0)
+
+    lat = Column(Float, nullable=True)
+    lng = Column(Float, nullable=True)
+    alt_msl = Column(Float, nullable=True)
+    local_x = Column(Float, nullable=True)
+    local_y = Column(Float, nullable=True)
+    local_z = Column(Float, nullable=True)
+    heading_deg = Column(Float, nullable=True)
+    speed_mps = Column(Float, nullable=True)
+
+    confidence = Column(Float, default=0.0)
+
+    event_ids = Column(JSON, default=list)
+    sensor_ids = Column(JSON, default=list)
+    mission_id = Column(String(36), nullable=True, index=True)
+    decision_id = Column(String(36), nullable=True, index=True)
+
+    rank_score = Column(Float, default=0.0)
+    rank_reasons = Column(JSON, default=list)
+
+    track_metadata = Column("metadata", JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
