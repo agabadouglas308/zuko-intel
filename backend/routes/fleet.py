@@ -15,10 +15,22 @@ from typing import Any, Dict, List, Optional
 
 from backend.models import User
 from backend.routes.auth import get_current_user
-from src.fleet import fleet_registry, Fleet, SwarmPolicyEngine
+from src.fleet import (
+    fleet_registry,
+    Fleet,
+    SwarmPolicyEngine,
+    fleet_event_buffer,
+)
 from backend.services.mce_service import mce_service
 
 router = APIRouter()
+
+
+class SimulateRequest(BaseModel):
+    kind: str = Field(..., pattern="^(promote_leader|relay_position|hold_position|vehicle_handoff)$")
+    vehicle_id: Optional[str] = None
+    reason: Optional[str] = "DEMO — synthetic event"
+    details: Optional[Dict[str, Any]] = None
 
 
 class FleetCreateRequest(BaseModel):
@@ -81,6 +93,62 @@ async def get_fleet_members(fleet_id: str, current_user: User = Depends(get_curr
             "telemetry": t,
         })
     return {"fleet_id": f.id, "name": f.name, "members": out}
+
+
+@router.get("/fleet/{fleet_id}/events")
+async def get_fleet_events(
+    fleet_id: str,
+    limit: int = 50,
+    since: Optional[float] = None,
+    current_user: User = Depends(get_current_user),
+):
+    """Return recent swarm policy events for this fleet."""
+    f = fleet_registry.get(fleet_id)
+    if not f:
+        raise HTTPException(404, "Fleet not found")
+    events = fleet_event_buffer.list(fleet_id, limit=limit, since_ts=since)
+    return {
+        "fleet_id": fleet_id,
+        "count": len(events),
+        "items": [e.to_dict() for e in events],
+    }
+
+
+@router.post("/fleet/{fleet_id}/simulate")
+async def simulate_fleet_event(
+    fleet_id: str,
+    body: SimulateRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Demo-only: inject a synthetic swarm policy event into the fleet
+    event feed. NOT a real action. Used to demonstrate the feed
+    without waiting for a real leader-loss or effector-fire condition.
+    """
+    f = fleet_registry.get(fleet_id)
+    if not f:
+        raise HTTPException(404, "Fleet not found")
+
+    # Resolve vehicle_id if not provided
+    vid = body.vehicle_id
+    if not vid:
+        # promote_leader -> pick first follower; others -> pick leader
+        if body.kind == "promote_leader":
+            followers = f.get_followers()
+            vid = followers[0].vehicle_id if followers else (f.members[0].vehicle_id if f.members else "unknown")
+        else:
+            leader = f.get_leader()
+            vid = leader.vehicle_id if leader else (f.members[0].vehicle_id if f.members else "unknown")
+
+    ev = fleet_event_buffer.append(
+        fleet_id=fleet_id,
+        kind=body.kind,
+        vehicle_id=vid,
+        reason=body.reason or "DEMO — synthetic event",
+        details=body.details or {"demo": True},
+        actor="demo",
+    )
+    return {"ok": True, "event": ev.to_dict()}
 
 
 @router.post("/fleet/{fleet_id}/evaluate")

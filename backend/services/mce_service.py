@@ -29,7 +29,12 @@ from backend.services.decision_audit_service import (
 from backend.services.allocation_service import allocation_service
 from src.mce.llm.advisor import MissionAdvisor
 from src.governance.audit_logger import AuditLogger
-from src.fleet import DeconflictionEngine, SwarmPolicyEngine, fleet_registry
+from src.fleet import (
+    DeconflictionEngine,
+    SwarmPolicyEngine,
+    fleet_registry,
+    fleet_event_buffer,
+)
 
 
 logger = logging.getLogger("mce.service")
@@ -892,8 +897,18 @@ class MCEService:
             ground_origin=ground_origin,
         )
 
-        # Log each action as a mission event so it enters the timeline
+        # Log each action as a mission event AND append to the fleet
+        # event buffer so the Fleet page feed sees it immediately.
         if actions:
+            for a in actions:
+                fleet_event_buffer.append(
+                    fleet_id=fleet.id,
+                    kind=a.kind,
+                    vehicle_id=a.vehicle_id,
+                    reason=a.reason,
+                    details=a.parameters,
+                    actor="swarm_policy",
+                )
             db = SessionLocal()
             try:
                 for a in actions:

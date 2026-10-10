@@ -6,6 +6,7 @@ from src.fleet.deconfliction import (
 )
 from src.fleet.registry import FleetRegistry, fleet_registry
 from src.fleet.swarm_policy import PolicyAction, SwarmPolicyEngine
+from src.fleet.events import FleetEvent, FleetEventBuffer, fleet_event_buffer
 
 __all__ = [
     "Fleet",
@@ -18,5 +19,8 @@ __all__ = [
     "fleet_registry",
     "PolicyAction",
     "SwarmPolicyEngine",
+    "FleetEvent",
+    "FleetEventBuffer",
+    "fleet_event_buffer",
 ]
 from src.fleet import scenarios
