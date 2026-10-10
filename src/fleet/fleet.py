@@ -44,8 +44,8 @@ class FleetMember:
     def from_dict(cls, data: Dict[str, Any]) -> "FleetMember":
         return cls(
             vehicle_id=str(data["vehicle_id"]),
-            role=str(data.get("role", FleetRole.FOLLOWER.value)),
-            metadata=dict(data.get("metadata", {})),
+            role=str(data.get("role") or FleetRole.FOLLOWER.value),
+            metadata=dict(data.get("metadata") or {}),
         )
 
 
@@ -139,10 +139,10 @@ class Fleet:
     def from_dict(cls, data: Dict[str, Any]) -> "Fleet":
         f = cls(
             id=str(data.get("id") or uuid.uuid4()),
-            name=str(data.get("name", "Unnamed Fleet")),
-            parent_fleet_id=data.get("parent_fleet_id"),
-            metadata=dict(data.get("metadata", {})),
+            name=str(data.get("name") or "Unnamed Fleet"),
+            parent_fleet_id=data.get("parent_fleet_id") or None,
+            metadata=dict(data.get("metadata") or {}),
         )
-        for m in data.get("members", []):
+        for m in (data.get("members") or []):
             f.members.append(FleetMember.from_dict(m))
         return f

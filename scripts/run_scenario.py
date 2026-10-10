@@ -86,8 +86,18 @@ def main():
         # Rewrite the fleet with server-side IDs
         for member in fleet.members:
             member.vehicle_id = vid_map[member.vehicle_id]
-        fleet_registry.register(fleet)
-        print(f"[run] Fleet registered: {fleet.id} ({fleet.name})")
+
+        # Register the fleet via the API so the BACKEND's in-memory
+        # registry holds it. Calling fleet_registry.register() here
+        # would only modify this script's process, which exits.
+        r = client.post(
+            f"{API_BASE}/fleet",
+            json=fleet.to_dict(),
+            headers=auth(token),
+        )
+        if r.status_code != 200:
+            sys.exit(f"Fleet register failed: {r.status_code} {r.text}")
+        print(f"[run] Fleet registered via API: {fleet.id} ({fleet.name})")
 
         # Rewrite the mission's vehicle_ids with server-side IDs
         mission_spec = dict(mission_spec)

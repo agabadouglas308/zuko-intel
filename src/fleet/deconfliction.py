@@ -62,6 +62,11 @@ class Conflict:
 # ---------------------------------------------------------------------------
 
 class DeconflictionEngine:
+    # Tasks that are co-located by design (all vehicles share home) and
+    # should not trigger spatial conflicts. They're transition moments,
+    # not free-flight states.
+    SKIP_TYPES = {"takeoff", "land"}
+
     def __init__(
         self,
         min_separation_m: float = 10.0,
@@ -101,6 +106,10 @@ class DeconflictionEngine:
 
         for i in range(n):
             a = timed[i]
+            # Skip co-located transition tasks (takeoff, land) — they
+            # intentionally start from a shared home position.
+            if a.task_type in self.SKIP_TYPES:
+                continue
             for j in range(i + 1, n):
                 b = timed[j]
 
@@ -111,6 +120,10 @@ class DeconflictionEngine:
 
                 # Same vehicle? Skip.
                 if a.vehicle_id == b.vehicle_id:
+                    continue
+
+                # Same skip rule for the pair partner.
+                if b.task_type in self.SKIP_TYPES:
                     continue
 
                 # Spatial distance
