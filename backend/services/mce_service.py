@@ -29,6 +29,7 @@ from backend.services.decision_audit_service import (
 from backend.services.allocation_service import allocation_service
 from src.mce.llm.advisor import MissionAdvisor
 from src.governance.audit_logger import AuditLogger
+from src.fleet import DeconflictionEngine
 
 
 logger = logging.getLogger("mce.service")
@@ -41,6 +42,11 @@ class MCEService:
         self.api_base = api_base
         self.pcs = MissionPCS()
         self.advisor = MissionAdvisor()
+        self.deconfliction = DeconflictionEngine(
+            min_separation_m=10.0,
+            critical_separation_m=5.0,
+            effector_envelope_m=50.0,
+        )
         self._running_missions: Dict[str, asyncio.Task] = {}
         self._paused: Dict[str, bool] = {}
         self._aborted: Dict[str, bool] = {}
@@ -203,6 +209,25 @@ class MCEService:
                 "vehicles": vehicle_ids,
                 "task_counts": {vid: len(tasks) for vid, tasks in buckets.items()},
             })
+
+            # Phase 8 — deconfliction check
+            # Run before execution. If critical conflicts exist, abort
+            # the mission cleanly. Warnings are logged but do not block.
+            conflicts = self.deconfliction.check_plans(buckets)
+            summary = self.deconfliction.summarise(conflicts)
+
+            if summary["count"] > 0:
+                self._log_event(
+                    db, mission_id, "fleet_deconfliction", "system", summary,
+                )
+
+            if summary["critical"] > 0:
+                self._fail_mission(
+                    db, mission,
+                    f"Fleet deconfliction: {summary['critical']} critical "
+                    f"conflict(s) detected before execution",
+                )
+                return
 
             # Launch one coroutine per vehicle, in parallel
             results = await asyncio.gather(
