@@ -107,6 +107,33 @@ async def get_telemetry(
     return _enrich_telemetry(v.telemetry(), estimated=v.estimated_state())
 
 
+@router.get("/sim/vehicles/{vehicle_id}/telemetry/history")
+async def get_telemetry_history(
+    vehicle_id: str,
+    since: float = Query(..., description="Unix timestamp (seconds). Returns snapshots strictly after this."),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Return all telemetry snapshots recorded by the vehicle after the
+    given timestamp. Used by the ground station to reconcile after a
+    link outage: it asks "what did you look like while I couldn't
+    reach you?"
+
+    Snapshots are recorded at ~2 Hz during simulation ticks. The
+    buffer is bounded (default 3000 entries, ~25 min of flight).
+    """
+    v = simulation_manager.get_vehicle(vehicle_id)
+    if not v:
+        raise HTTPException(status_code=404, detail="Vehicle not found")
+    snapshots = v.telemetry_history_since(float(since))
+    return {
+        "vehicle_id": vehicle_id,
+        "since": since,
+        "count": len(snapshots),
+        "items": snapshots,
+    }
+
+
 @router.post("/sim/vehicles/{vehicle_id}/command")
 async def send_command(
     vehicle_id: str,

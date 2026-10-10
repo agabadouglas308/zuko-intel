@@ -2,6 +2,7 @@ from src.simulation.sensors import SensorSuite
 from src.simulation.ekf import ExtendedKalmanFilter, EKFConfig
 import time
 import math
+from collections import deque
 from typing import Optional, Dict, Any, List
 
 
@@ -81,6 +82,17 @@ class VehicleSimulator:
         # Most recent effector fired (Phase 7 — for tests + telemetry)
         self.last_effector: Optional[Dict[str, Any]] = None
 
+        # Phase 10.4 — rolling telemetry history.
+        # Bounded deque of {ts, telemetry_snapshot}. Lets the ground
+        # station reconcile after a link outage by asking for
+        # everything since a given timestamp.
+        self.telemetry_history: deque = deque(maxlen=3000)
+        # Cadence is measured in SIMULATED time, not wall time. This
+        # lets tests drive many ticks without sleeping, and lets a
+        # fast-forwarded sim produce proportional snapshots.
+        self._sim_time_since_snapshot: float = 0.0
+        self.telemetry_snapshot_interval_s: float = 0.5
+
         # Parameters
         self.max_horiz_speed = 10.0   # m/s
         self.max_vert_speed = 3.0     # m/s
@@ -103,6 +115,30 @@ class VehicleSimulator:
 
         # Advance the EKF prediction step using the last known velocity
         self.ekf.predict(dt)
+
+        # Phase 10.4 — record a telemetry snapshot at a fixed cadence,
+        # measured in simulated seconds.
+        self._sim_time_since_snapshot += dt
+        if self._sim_time_since_snapshot >= self.telemetry_snapshot_interval_s:
+            self._sim_time_since_snapshot = 0.0
+            self.telemetry_history.append({
+                "ts": time.time(),
+                "position": {
+                    "x": round(self.position[0], 3),
+                    "y": round(self.position[1], 3),
+                    "z": round(self.position[2], 3),
+                },
+                "velocity": {
+                    "x": round(self.velocity[0], 3),
+                    "y": round(self.velocity[1], 3),
+                    "z": round(self.velocity[2], 3),
+                },
+                "heading": round(self.heading, 2),
+                "battery": round(self.battery, 2),
+                "status": self.status,
+                "gps_ok": self.gps_ok,
+                "motor_ok": self.motor_ok,
+            })
 
         # 0. Weather effects
         cold_factor = 1.0
@@ -310,6 +346,13 @@ class VehicleSimulator:
             "motor_ok": self.motor_ok,
             "home": self.home,
         }
+
+    # ------------------------------------------------------------------
+    # Phase 10.4 — telemetry history retrieval
+    # ------------------------------------------------------------------
+    def telemetry_history_since(self, since_ts: float) -> List[Dict[str, Any]]:
+        """Return all snapshots recorded after since_ts, oldest first."""
+        return [s for s in self.telemetry_history if s["ts"] > since_ts]
 
     # ------------------------------------------------------------------
     # Sensor and estimation APIs
