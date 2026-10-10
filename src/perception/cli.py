@@ -164,6 +164,15 @@ def main():
     parser.add_argument("--fov-v", type=float, default=50.0)
 
     parser.add_argument(
+        "--link-drop",
+        default=None,
+        help="Simulate a link outage. Format: 'FRAME_START:FRAME_END'. "
+             "Example: '10:30' drops the link between frames 10 and 30 "
+             "and flushes buffered events on restore. Only valid with "
+             "--emit http.",
+    )
+
+    parser.add_argument(
         "--context-file",
         default=None,
         help="Path to a JSON file with classification context "
@@ -192,6 +201,18 @@ def main():
     source = _build_source(args)
     detector = _build_detector(args)
     emitter = _build_emitter(args)
+
+    # Parse --link-drop into a (start, end) frame window
+    link_drop = None
+    if args.link_drop:
+        from src.perception.emitters.buffered import BufferedEmitter
+        try:
+            start_s, end_s = args.link_drop.split(":")
+            link_drop = (int(start_s), int(end_s))
+        except Exception:
+            raise SystemExit("--link-drop must be FRAME_START:FRAME_END")
+        emitter = BufferedEmitter(inner=emitter, capacity=5000, link_up=True)
+        print(f"[zukoperceive] link drop scheduled: frames {link_drop[0]}-{link_drop[1]}")
     projector = PixelToLocalProjector(
         intrinsics=CameraIntrinsics(fov_h_deg=args.fov_h, fov_v_deg=args.fov_v),
         pose=_build_pose(args),
@@ -210,7 +231,22 @@ def main():
     print(f"[zukoperceive] source={args.source} detector={args.detector} emit={args.emit}")
 
     started = time.time()
-    stats = pipeline.run(max_frames=args.max_frames)
+    # If a link-drop is scheduled, install an on_frame callback that
+    # toggles the buffer's link state at the right frame indices.
+    on_frame = None
+    if link_drop is not None:
+        start_f, end_f = link_drop
+        state = {"down": False}
+
+        def on_frame(frame, detections):
+            if start_f <= frame.index < end_f and not state["down"]:
+                state["down"] = True
+                emitter.set_link(False)
+            elif frame.index >= end_f and state["down"]:
+                state["down"] = False
+                emitter.set_link(True)   # triggers flush
+
+    stats = pipeline.run(max_frames=args.max_frames, on_frame=on_frame)
 
     print()
     print(f"[zukoperceive] frames_read       {stats.frames_read}")
@@ -219,6 +255,16 @@ def main():
     print(f"[zukoperceive] projected         {stats.detections_projected}")
     print(f"[zukoperceive] emit_failures     {stats.emit_failures}")
     print(f"[zukoperceive] duration_s        {stats.duration_s}")
+
+    if link_drop is not None:
+        try:
+            s = emitter.stats
+            print(f"[zukoperceive] link forwarded    {s['forwarded']}")
+            print(f"[zukoperceive] link buffered     {s['buffered_total']}")
+            print(f"[zukoperceive] link dropped      {s['dropped']}")
+            print(f"[zukoperceive] link pending      {s['pending']}")
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
