@@ -320,6 +320,7 @@ class VehicleSimulator:
             "gps": self.sensors.read_gps(list(self.position)),
             "barometer": self.sensors.read_barometer(self.position[2]),
             "compass": self.sensors.read_compass(self.heading),
+            "visual_odometry": self.sensors.read_visual_odometry(list(self.velocity)),
             "health": self.sensors.health(),
         }
 
@@ -342,6 +343,7 @@ class VehicleSimulator:
         gps = readings["gps"]
         baro = readings["barometer"]
         compass = readings["compass"]
+        vo = readings["visual_odometry"]
 
         if gps is not None:
             self.ekf.update_gps(gps["x"], gps["y"], gps["z"])
@@ -349,6 +351,8 @@ class VehicleSimulator:
             self.ekf.update_baro(baro["altitude_m"])
         if compass is not None:
             self.ekf.update_compass(compass["heading_deg"])
+        if vo is not None:
+            self.ekf.update_visual_odometry(vo["v_east"], vo["v_north"])
 
         ex, ey, ez = self.ekf.position
         eh = self.ekf.heading

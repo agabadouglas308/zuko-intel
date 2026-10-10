@@ -72,6 +72,10 @@ class EKFConfig:
     r_baro: float = 0.5               # meters
     r_compass: float = 1.5            # degrees
 
+    # Visual odometry — provides horizontal velocity without GPS.
+    r_vo: float = 0.3                 # m/s
+    r_vo_vertical: float = 0.5        # m/s
+
     # Initial uncertainty — deliberately large so the first
     # measurements dominate the estimate.
     p0_position: float = 25.0         # m²
@@ -195,6 +199,39 @@ class ExtendedKalmanFilter:
         self.x[I_PSI] = _wrap_deg(float(self.x[I_PSI]))
 
         self._last_update_errors["compass"] = float(innovation)
+
+    def update_visual_odometry(
+        self,
+        v_east: float,
+        v_north: float,
+        v_up: Optional[float] = None,
+    ) -> None:
+        """
+        Fuse a velocity estimate from visual odometry.
+
+        Observes (v_east, v_north) and optionally v_up. This is the key
+        measurement during GPS denial — without it, the EKF falls back
+        to a constant-velocity prediction and drifts.
+        """
+        if v_up is None:
+            H = np.zeros((2, N_STATES))
+            H[0, I_VE] = 1.0
+            H[1, I_VN] = 1.0
+            R = np.diag([self.cfg.r_vo ** 2, self.cfg.r_vo ** 2])
+            z = np.array([v_east, v_north], dtype=float)
+        else:
+            H = np.zeros((3, N_STATES))
+            H[0, I_VE] = 1.0
+            H[1, I_VN] = 1.0
+            H[2, I_VU] = 1.0
+            R = np.diag([
+                self.cfg.r_vo ** 2,
+                self.cfg.r_vo ** 2,
+                self.cfg.r_vo_vertical ** 2,
+            ])
+            z = np.array([v_east, v_north, v_up], dtype=float)
+
+        self._apply_update(z, H, R, label="visual_odometry")
 
     def _apply_update(
         self,

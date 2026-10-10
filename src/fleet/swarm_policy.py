@@ -78,6 +78,9 @@ class SwarmPolicyEngine:
     ) -> List[PolicyAction]:
         actions: List[PolicyAction] = []
         actions.extend(
+            self._comms_loss(fleet, comms_last_seen, now)
+        )
+        actions.extend(
             self._leader_handoff(fleet, telemetry, comms_last_seen, now)
         )
         actions.extend(
@@ -95,6 +98,47 @@ class SwarmPolicyEngine:
     # ------------------------------------------------------------------
     # Rule 1 — leader handoff
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # Rule 0 — comms loss policy
+    # ------------------------------------------------------------------
+    def _comms_loss(
+        self,
+        fleet: Fleet,
+        comms_last_seen: Dict[str, float],
+        now: float,
+    ) -> List[PolicyAction]:
+        """
+        If the fleet declares a comms-loss policy and any member's
+        last-seen exceeds the policy timeout, emit an action for it.
+        Default action `continue` is a no-op.
+        """
+        actions: List[PolicyAction] = []
+        policy = getattr(fleet, "comms_loss_policy", None)
+        if policy is None or policy.is_noop():
+            return actions
+
+        for m in fleet.members:
+            last = float(comms_last_seen.get(m.vehicle_id, 0.0))
+            if last == 0.0:
+                continue
+            if now - last <= policy.timeout_s:
+                continue
+            actions.append(PolicyAction(
+                kind=f"comms_loss_{policy.action}",
+                vehicle_id=m.vehicle_id,
+                reason=(
+                    f"No ground link for {now - last:.0f}s "
+                    f"(threshold {policy.timeout_s:.0f}s) — "
+                    f"action: {policy.action}"
+                ),
+                parameters={
+                    "action": policy.action,
+                    "silent_s": round(now - last, 1),
+                    "timeout_s": policy.timeout_s,
+                },
+            ))
+        return actions
+
     def _leader_handoff(
         self,
         fleet: Fleet,

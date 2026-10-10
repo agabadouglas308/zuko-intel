@@ -54,10 +54,13 @@ class MCEService:
         )
         self.swarm_policy = SwarmPolicyEngine()
 
-        # Phase 8.4 — reallocation requests. Keyed by mission_id. When a
-        # request is present at the top of _run_vehicle_plan, the vehicle
-        # re-reads its assignment.
+        # Phase 8.4 — reallocation requests.
         self._reallocation_requests: Dict[str, Dict[str, Any]] = {}
+
+        # Phase 10.2 — last successful telemetry timestamp per vehicle,
+        # per mission. Updated on every telemetry poll, used by the
+        # comms-loss policy.
+        self._last_comms: Dict[str, Dict[str, float]] = {}
         self._running_missions: Dict[str, asyncio.Task] = {}
         self._paused: Dict[str, bool] = {}
         self._aborted: Dict[str, bool] = {}
@@ -558,7 +561,11 @@ class MCEService:
 
             telemetry = await self._get_telemetry(vehicle_id, token)
             if telemetry is None:
-                return False
+                # Comms loss — check the fleet's policy before giving up
+                await self._check_comms_loss(db, mission, vehicle_id, token)
+                continue
+            # Good telemetry — record the timestamp
+            self._last_comms.setdefault(mission.id, {})[vehicle_id] = time.time()
 
             # Fail-safe check runs on every telemetry poll, BEFORE any
             # other logic. If it triggers, the mission is over.

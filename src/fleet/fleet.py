@@ -56,6 +56,8 @@ class Fleet:
     members: List[FleetMember] = field(default_factory=list)
     parent_fleet_id: Optional[str] = None
     metadata: Dict[str, Any] = field(default_factory=dict)
+    # Optional comms-loss policy for this fleet. If None, no action.
+    comms_loss_policy: Optional["CommsLossPolicy"] = None
 
     # ------------------------------------------------------------------
     # Member queries
@@ -133,15 +135,25 @@ class Fleet:
             "members": [m.to_dict() for m in self.members],
             "parent_fleet_id": self.parent_fleet_id,
             "metadata": self.metadata,
+            "comms_loss_policy": (
+                self.comms_loss_policy.to_dict()
+                if self.comms_loss_policy else None
+            ),
         }
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Fleet":
+        clp_raw = data.get("comms_loss_policy")
+        clp = None
+        if clp_raw:
+            from src.fleet.comms_loss import CommsLossPolicy
+            clp = CommsLossPolicy.from_dict(clp_raw)
         f = cls(
             id=str(data.get("id") or uuid.uuid4()),
             name=str(data.get("name") or "Unnamed Fleet"),
             parent_fleet_id=data.get("parent_fleet_id") or None,
             metadata=dict(data.get("metadata") or {}),
+            comms_loss_policy=clp,
         )
         for m in (data.get("members") or []):
             f.members.append(FleetMember.from_dict(m))

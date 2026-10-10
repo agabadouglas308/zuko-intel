@@ -1,4 +1,5 @@
 from src.fleet.fleet import Fleet, FleetMember, FleetRole
+from src.fleet.comms_loss import CommsLossPolicy, VALID_ACTIONS
 from src.fleet.deconfliction import (
     Conflict,
     DeconflictionEngine,
@@ -12,6 +13,8 @@ __all__ = [
     "Fleet",
     "FleetMember",
     "FleetRole",
+    "CommsLossPolicy",
+    "VALID_ACTIONS",
     "Conflict",
     "DeconflictionEngine",
     "TimedTask",
