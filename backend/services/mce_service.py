@@ -29,7 +29,7 @@ from backend.services.decision_audit_service import (
 from backend.services.allocation_service import allocation_service
 from src.mce.llm.advisor import MissionAdvisor
 from src.governance.audit_logger import AuditLogger
-from src.fleet import DeconflictionEngine
+from src.fleet import DeconflictionEngine, SwarmPolicyEngine, fleet_registry
 
 
 logger = logging.getLogger("mce.service")
@@ -47,6 +47,12 @@ class MCEService:
             critical_separation_m=5.0,
             effector_envelope_m=50.0,
         )
+        self.swarm_policy = SwarmPolicyEngine()
+
+        # Phase 8.4 — reallocation requests. Keyed by mission_id. When a
+        # request is present at the top of _run_vehicle_plan, the vehicle
+        # re-reads its assignment.
+        self._reallocation_requests: Dict[str, Dict[str, Any]] = {}
         self._running_missions: Dict[str, asyncio.Task] = {}
         self._paused: Dict[str, bool] = {}
         self._aborted: Dict[str, bool] = {}
@@ -455,6 +461,17 @@ class MCEService:
                 "vehicle_id": vehicle_id,
             })
 
+            # Phase 8.4 — check for a pending reallocation request at
+            # the task boundary. This is the safe point to re-read the
+            # allocation. For now we log it; a follow-up will use it to
+            # swap which vehicle runs the remaining tasks.
+            if mission.id in self._reallocation_requests:
+                request = self._reallocation_requests.pop(mission.id)
+                self._log_event(
+                    db, mission.id, "reallocation_consumed", "system",
+                    {"vehicle_id": vehicle_id, **request},
+                )
+
         return True
 
     # ------------------------------------------------------------------
@@ -798,6 +815,135 @@ class MCEService:
         finally:
             db.close()
         return result
+
+
+    # ------------------------------------------------------------------
+    # Phase 8.3 — swarm policy evaluation
+    # ------------------------------------------------------------------
+    def evaluate_swarm_policy(
+        self,
+        mission_id: str,
+        telemetry_by_vehicle: Dict[str, Dict[str, Any]],
+        comms_last_seen: Dict[str, float],
+        now: float,
+        ground_origin: Optional[Dict[str, float]] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Evaluate swarm policy for the fleet that contains this mission's
+        vehicles. Returns a list of PolicyAction dicts. The caller is
+        responsible for turning them into commands + audit nodes.
+        """
+        db = SessionLocal()
+        try:
+            mission = db.query(Mission).filter(Mission.id == mission_id).first()
+            if not mission:
+                return []
+            assigned = set(mission.assigned_vehicles or [])
+        finally:
+            db.close()
+
+        # Find the fleet that overlaps this mission's vehicles
+        fleet = None
+        for f in fleet_registry.all():
+            if set(f.get_vehicle_ids()) & assigned:
+                fleet = f
+                break
+
+        if fleet is None:
+            return []
+
+        # Recent effector events come from the mission's own event log
+        effector_events: List[Dict[str, Any]] = []
+        db = SessionLocal()
+        try:
+            recent = (
+                db.query(MissionEvent)
+                .filter(
+                    MissionEvent.mission_id == mission_id,
+                    MissionEvent.event_type == "effector_fired",
+                )
+                .order_by(MissionEvent.timestamp.desc())
+                .limit(20)
+                .all()
+            )
+            for e in recent:
+                d = e.details or {}
+                ts = e.timestamp.timestamp() if e.timestamp else 0.0
+                effector_events.append({
+                    "vehicle_id": d.get("vehicle_id"),
+                    "effector_id": d.get("effector_id"),
+                    "timestamp": ts,
+                })
+        finally:
+            db.close()
+
+        actions = self.swarm_policy.evaluate(
+            fleet=fleet,
+            telemetry=telemetry_by_vehicle,
+            comms_last_seen=comms_last_seen,
+            now=now,
+            active_effector_events=effector_events,
+            ground_origin=ground_origin,
+        )
+
+        # Log each action as a mission event so it enters the timeline
+        if actions:
+            db = SessionLocal()
+            try:
+                for a in actions:
+                    self._log_event(
+                        db, mission_id, "swarm_policy_action", "system", a.to_dict(),
+                    )
+                    # Append to any open decision chain
+                    try:
+                        chains = decision_audit_service.list_chains(
+                            db=db, mission_id=mission_id, limit=5,
+                        )
+                        for chain in chains["items"]:
+                            if not decision_audit_service.is_closed(
+                                db, chain["decision_id"],
+                            ):
+                                decision_audit_service.append_node(
+                                    db=db,
+                                    decision_id=chain["decision_id"],
+                                    node_type=NODE_EXECUTION,
+                                    summary=f"Swarm policy: {a.kind} on {a.vehicle_id}",
+                                    payload=a.to_dict(),
+                                )
+                    except Exception:
+                        logger.exception("failed to append swarm policy node")
+            finally:
+                db.close()
+
+        return [a.to_dict() for a in actions]
+
+    # ------------------------------------------------------------------
+    # Phase 8.4 — reallocation request API
+    # ------------------------------------------------------------------
+    def request_reallocation(self, mission_id: str, reason: str) -> bool:
+        """
+        Signal that a mission should re-run its allocation before the
+        next task boundary. Returns True if the mission is running.
+
+        This is the request layer. The re-dispatch itself happens in
+        _run_vehicle_plan when the flag is present. Full mid-flight
+        re-execution (dropping already-running tasks and re-issuing
+        commands) is a Phase 8.4 follow-up.
+        """
+        if mission_id not in self._running_missions:
+            return False
+
+        self._reallocation_requests[mission_id] = {
+            "reason": reason,
+            "requested_at": datetime.utcnow().isoformat(),
+        }
+        logger.info(
+            "Reallocation requested for mission %s: %s", mission_id, reason,
+        )
+        return True
+
+    def is_reallocation_pending(self, mission_id: str) -> bool:
+        return mission_id in self._reallocation_requests
 
 
 # Module-level singleton
