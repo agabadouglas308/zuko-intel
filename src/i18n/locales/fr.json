@@ -1,0 +1,78 @@
+{
+    "_meta": {
+        "language": "Français",
+        "code": "fr",
+        "direction": "ltr"
+    },
+
+    "common.yes": "Oui",
+    "common.no": "Non",
+    "common.cancel": "Annuler",
+    "common.confirm": "Confirmer",
+    "common.unknown": "Inconnu",
+    "common.system": "Système",
+    "common.operator": "Opérateur",
+    "common.approver": "Approbateur",
+    "common.admin": "Administrateur",
+
+    "auth.login.title": "Connexion à ZukoIntel",
+    "auth.login.username": "Nom d'utilisateur",
+    "auth.login.password": "Mot de passe",
+    "auth.login.submit": "Se connecter",
+    "auth.login.failed": "Nom d'utilisateur ou mot de passe incorrect.",
+    "auth.logout": "Se déconnecter",
+
+    "mission.state.draft": "Brouillon",
+    "mission.state.planning": "Planification",
+    "mission.state.awaiting_approval": "En attente d'approbation",
+    "mission.state.approved": "Approuvée",
+    "mission.state.executing": "En exécution",
+    "mission.state.paused": "En pause",
+    "mission.state.completed": "Terminée",
+    "mission.state.failed": "Échouée",
+    "mission.state.aborted": "Avortée",
+
+    "mission.created.subject": "Mission '{name}' créée",
+    "mission.created.body": "La mission '{name}' a été créée par {actor} et attend approbation.",
+    "mission.approved.subject": "Mission '{name}' approuvée",
+    "mission.approved.body": "La mission '{name}' a été approuvée par {actor}.",
+    "mission.denied.subject": "Mission '{name}' refusée",
+    "mission.denied.body": "La mission '{name}' a été refusée par {actor} : {reason}",
+    "mission.completed.subject": "Mission '{name}' terminée",
+    "mission.completed.body": "La mission '{name}' s'est terminée avec succès.",
+    "mission.failed.subject": "Mission '{name}' échouée",
+    "mission.failed.body": "La mission '{name}' a échoué : {reason}",
+
+    "threat.benign": "Bénin",
+    "threat.unknown": "Inconnu",
+    "threat.suspicious": "Suspect",
+    "threat.hostile": "Hostile",
+
+    "effector.warn_acoustic": "Avertissement acoustique",
+    "effector.warn_visual": "Avertissement visuel",
+    "effector.rf_jam": "Brouilleur RF",
+    "effector.gnss_spoof": "Usurpateur GNSS",
+    "effector.net_capture": "Capture par filet",
+    "effector.laser_dazzle": "Éblouissement laser",
+    "effector.hpm": "Micro-ondes de forte puissance",
+
+    "audit.event.mission_created": "Mission créée",
+    "audit.event.mission_approved": "Mission approuvée",
+    "audit.event.mission_denied": "Mission refusée",
+    "audit.event.mission_completed": "Mission terminée",
+    "audit.event.mission_failed": "Mission échouée",
+    "audit.event.mission_aborted": "Mission avortée",
+    "audit.event.failsafe_triggered": "Sécurité déclenchée",
+    "audit.event.comms_loss": "Perte de communication",
+    "audit.event.effector_fired": "Effecteur déclenché",
+
+    "compliance.status.compliant": "Conforme",
+    "compliance.status.non_compliant": "Non conforme",
+    "compliance.claim.passed": "Réussi",
+    "compliance.claim.failed": "Échoué",
+
+    "airgap.enabled": "Mode air-gap activé",
+    "airgap.disabled": "Mode air-gap désactivé",
+
+    "notification.high_risk_mission": "Une mission à haut risque attend votre approbation."
+}

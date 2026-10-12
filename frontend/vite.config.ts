@@ -26,6 +26,7 @@ const API_PREFIXES = [
   'compliance',
   'system',
   'nations',
+  'i18n',
 ]
 
 // Regex: /(auth|missions|...)/...

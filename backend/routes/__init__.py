@@ -17,3 +17,4 @@ from . import tracks
 from . import compliance
 from . import system
 from . import nations
+from . import i18n

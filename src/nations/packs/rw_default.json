@@ -1,0 +1,29 @@
+{
+    "id": "rw_default",
+    "version": "1.0",
+    "identity": {
+        "code": "rw",
+        "display_name": "Rwanda",
+        "timezone": "Africa/Kigali",
+        "default_language": "fr",
+        "regulator": "Rwanda Defence Force",
+        "notes": "Reference French-language pack. Structurally identical to ug_default; used to demonstrate language resolution."
+    },
+    "policies": [
+        {
+            "name": "critical_infrastructure",
+            "display_name": "Infrastructure Critique",
+            "description": "Politique par défaut pour la protection des infrastructures critiques.",
+            "config": {
+                "name": "Critical Infrastructure",
+                "threat_to_tier": {
+                    "benign": 0, "unknown": 1, "suspicious": 3, "hostile": 5
+                },
+                "max_authorized_tier": 5,
+                "standing_authorized_up_to": 2,
+                "immutable_prohibitions": ["kinetic_intercept"]
+            }
+        }
+    ],
+    "mission_policy_overrides": {}
+}

@@ -1,0 +1,78 @@
+{
+    "_meta": {
+        "language": "Kiswahili",
+        "code": "sw",
+        "direction": "ltr"
+    },
+
+    "common.yes": "Ndiyo",
+    "common.no": "Hapana",
+    "common.cancel": "Ghairi",
+    "common.confirm": "Thibitisha",
+    "common.unknown": "Haijulikani",
+    "common.system": "Mfumo",
+    "common.operator": "Opereta",
+    "common.approver": "Mthibitishaji",
+    "common.admin": "Msimamizi",
+
+    "auth.login.title": "Ingia kwenye ZukoIntel",
+    "auth.login.username": "Jina la mtumiaji",
+    "auth.login.password": "Nenosiri",
+    "auth.login.submit": "Ingia",
+    "auth.login.failed": "Jina la mtumiaji au nenosiri si sahihi.",
+    "auth.logout": "Toka",
+
+    "mission.state.draft": "Rasimu",
+    "mission.state.planning": "Inapanga",
+    "mission.state.awaiting_approval": "Inasubiri idhini",
+    "mission.state.approved": "Imeidhinishwa",
+    "mission.state.executing": "Inatekeleza",
+    "mission.state.paused": "Imesimamishwa",
+    "mission.state.completed": "Imekamilika",
+    "mission.state.failed": "Imeshindwa",
+    "mission.state.aborted": "Imeachwa",
+
+    "mission.created.subject": "Mission '{name}' imeundwa",
+    "mission.created.body": "Mission '{name}' iliumdwa na {actor} na inasubiri idhini.",
+    "mission.approved.subject": "Mission '{name}' imeidhinishwa",
+    "mission.approved.body": "Mission '{name}' imeidhinishwa na {actor}.",
+    "mission.denied.subject": "Mission '{name}' imekataliwa",
+    "mission.denied.body": "Mission '{name}' imekataliwa na {actor}: {reason}",
+    "mission.completed.subject": "Mission '{name}' imekamilika",
+    "mission.completed.body": "Mission '{name}' imekamilika kwa mafanikio.",
+    "mission.failed.subject": "Mission '{name}' imeshindwa",
+    "mission.failed.body": "Mission '{name}' imeshindwa: {reason}",
+
+    "threat.benign": "Salama",
+    "threat.unknown": "Haijulikani",
+    "threat.suspicious": "Inatiliwa shaka",
+    "threat.hostile": "Adui",
+
+    "effector.warn_acoustic": "Onyo la sauti",
+    "effector.warn_visual": "Onyo la mwonekano",
+    "effector.rf_jam": "Kizuizi cha RF",
+    "effector.gnss_spoof": "Mdukuzi wa GNSS",
+    "effector.net_capture": "Kukamata kwa wavu",
+    "effector.laser_dazzle": "Mwanga wa laser",
+    "effector.hpm": "Wimbi la microwave lenye nguvu",
+
+    "audit.event.mission_created": "Mission imeundwa",
+    "audit.event.mission_approved": "Mission imeidhinishwa",
+    "audit.event.mission_denied": "Mission imekataliwa",
+    "audit.event.mission_completed": "Mission imekamilika",
+    "audit.event.mission_failed": "Mission imeshindwa",
+    "audit.event.mission_aborted": "Mission imeachwa",
+    "audit.event.failsafe_triggered": "Usalama umetumika",
+    "audit.event.comms_loss": "Kupoteza mawasiliano",
+    "audit.event.effector_fired": "Kifaa kimewashwa",
+
+    "compliance.status.compliant": "Inatii",
+    "compliance.status.non_compliant": "Haitii",
+    "compliance.claim.passed": "Imepita",
+    "compliance.claim.failed": "Imeshindwa",
+
+    "airgap.enabled": "Hali ya kutokuwa mtandaoni imewashwa",
+    "airgap.disabled": "Hali ya kutokuwa mtandaoni imezimwa",
+
+    "notification.high_risk_mission": "Mission yenye hatari kubwa inasubiri idhini yako."
+}
