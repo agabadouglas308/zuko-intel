@@ -144,19 +144,35 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(),
 
     # Phase 12.2 — include tenant claim in the JWT so downstream
     # middleware can resolve the caller's tenant without a DB lookup.
+    # If the user has no tenant assigned (legacy account), fall back
+    # to the default tenant so single-tenant installs keep working.
+    from backend.models import Tenant
+    from src.tenancy.context import DEFAULT_TENANT_CODE
+
+    tenant_id = getattr(user, "tenant_id", None)
     tenant_code = None
-    if getattr(user, "tenant_id", None):
-        from backend.models import Tenant
-        t = db.query(Tenant).filter(Tenant.id == user.tenant_id).first()
+
+    if tenant_id:
+        t = db.query(Tenant).filter(Tenant.id == tenant_id).first()
         if t is not None:
             tenant_code = t.code
+
+    if tenant_code is None:
+        default_t = (
+            db.query(Tenant)
+            .filter(Tenant.code == DEFAULT_TENANT_CODE)
+            .first()
+        )
+        if default_t is not None:
+            tenant_id = default_t.id
+            tenant_code = default_t.code
 
     access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
         data={
             "sub": user.username,
             "role": user.role,
-            "tenant_id": user.tenant_id,
+            "tenant_id": tenant_id,
             "tenant": tenant_code,
         },
         expires_delta=access_token_expires,

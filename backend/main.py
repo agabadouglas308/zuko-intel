@@ -175,6 +175,11 @@ app.add_middleware(
 # Security headers on every response
 app.add_middleware(SecurityHeadersMiddleware)
 
+# Phase 12.2b — resolve the caller's tenant from the JWT and attach
+# it to request.state for downstream dependencies.
+from backend.middleware.tenant import TenantMiddleware
+app.add_middleware(TenantMiddleware)
+
 # General endpoint rate limiting (per user, per category)
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse

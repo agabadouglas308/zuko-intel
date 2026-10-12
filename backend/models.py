@@ -243,6 +243,8 @@ class MissionV2(Base):
     assigned_vehicles = Column(JSON, nullable=False, default=list)   # ["vehicle_id"]
     created_by = Column(String(255), nullable=False)
     approved_by = Column(String(255), nullable=True)
+    # Phase 12.2b — tenant scoping.
+    tenant_id = Column(String(36), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)

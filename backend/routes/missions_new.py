@@ -13,6 +13,8 @@ from backend.models import (
     User,
 )
 from backend.routes.auth import get_current_user
+from backend.dependencies import get_tenant
+from src.tenancy.context import TenantContext
 from backend.services.mce_service import mce_service
 from backend.services.simulation_service import simulation_manager
 from backend.services.weather_service import weather_service
@@ -244,6 +246,7 @@ async def create_mission(
         constraints=constraints,
         assigned_vehicles=vehicle_ids,
         created_by=current_user.username,
+        tenant_id=current_user.tenant_id,
     )
     db.add(mission)
     db.commit()
@@ -540,9 +543,24 @@ async def abort_mission(
 
 @router.get("/missions")
 async def list_missions(
-    db: Session = Depends(get_db), current_user: User = Depends(get_current_user)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    tenant: TenantContext = Depends(get_tenant),
 ):
-    missions = db.query(Mission).order_by(Mission.created_at.desc()).limit(50).all()
+    """
+    List missions scoped to the caller's tenant.
+
+    Transition-safe scoping: rows with tenant_id == caller.tenant_id
+    plus rows with tenant_id IS NULL (legacy data created before
+    multi-tenancy was introduced). Once all rows are backfilled, the
+    NULL branch becomes a no-op.
+    """
+    q = db.query(Mission)
+    if tenant.tenant_id is not None:
+        q = q.filter(
+            (Mission.tenant_id == tenant.tenant_id) | (Mission.tenant_id.is_(None))
+        )
+    missions = q.order_by(Mission.created_at.desc()).limit(50).all()
     return [
         {
             "id": m.id,
@@ -550,6 +568,7 @@ async def list_missions(
             "state": m.state.value,
             "mission_type": m.mission_type.value,
             "created_at": m.created_at.isoformat() if m.created_at else None,
+            "tenant_id": m.tenant_id,
         }
         for m in missions
     ]

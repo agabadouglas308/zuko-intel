@@ -60,8 +60,20 @@ def _ensure_schema():
         finally:
             db.close()
     except Exception:
-        # Non-fatal: individual tests that need policies will fail with a
-        # clear message if seeding did not run.
+        pass
+
+    # Phase 12.2b — ensure the default tenant exists in the test DB.
+    # The ASGITransport used by the test client does not run the FastAPI
+    # lifespan, so we mirror the tenant bootstrap here.
+    try:
+        from backend.database import SessionLocal
+        from backend.services.tenant_service import tenant_service
+        db = SessionLocal()
+        try:
+            tenant_service.ensure_default(db)
+        finally:
+            db.close()
+    except Exception:
         pass
 
     yield
@@ -193,6 +205,11 @@ async def client():
 def _create_user(username: str, password: str, role: str):
     db = SessionLocal()
     try:
+        # Look up the default tenant to stamp on new users.
+        from backend.services.tenant_service import tenant_service
+        from src.tenancy.context import DEFAULT_TENANT_CODE
+        default_t = tenant_service.get_by_code(db, DEFAULT_TENANT_CODE)
+
         user = db.query(User).filter(User.username == username).first()
         if not user:
             user = User(
@@ -201,8 +218,13 @@ def _create_user(username: str, password: str, role: str):
                 hashed_password=get_password_hash(password),
                 role=role,
                 is_active=1,
+                tenant_id=default_t.id if default_t else None,
             )
             db.add(user)
+            db.commit()
+            db.refresh(user)
+        elif user.tenant_id is None and default_t is not None:
+            user.tenant_id = default_t.id
             db.commit()
             db.refresh(user)
         return user

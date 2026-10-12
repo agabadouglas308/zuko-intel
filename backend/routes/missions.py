@@ -95,21 +95,3 @@ async def get_mission(mission_id: str, db: Session = Depends(get_db)):
         completed_at=mission.completed_at,
         error_message=mission.error_message
     )
-
-@router.get("/missions", response_model=list[MissionResponse])
-async def list_missions(db: Session = Depends(get_db)):
-    missions = db.query(MissionModel).order_by(MissionModel.created_at.desc()).limit(100).all()
-    return [
-        MissionResponse(
-            id=m.id,
-            name=m.name,
-            waypoints=m.waypoints,
-            battery_capacity=m.battery_capacity,
-            max_altitude=m.max_altitude,
-            status=m.status.value,
-            created_at=m.created_at,
-            updated_at=m.updated_at,
-            completed_at=m.completed_at,
-            error_message=m.error_message
-        ) for m in missions
-    ]
