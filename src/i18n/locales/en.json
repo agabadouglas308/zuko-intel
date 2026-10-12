@@ -4,7 +4,6 @@
         "code": "en",
         "direction": "ltr"
     },
-
     "common.yes": "Yes",
     "common.no": "No",
     "common.cancel": "Cancel",
@@ -14,14 +13,12 @@
     "common.operator": "Operator",
     "common.approver": "Approver",
     "common.admin": "Administrator",
-
     "auth.login.title": "Sign in to ZukoIntel",
     "auth.login.username": "Username",
     "auth.login.password": "Password",
     "auth.login.submit": "Sign in",
     "auth.login.failed": "Incorrect username or password.",
     "auth.logout": "Sign out",
-
     "mission.state.draft": "Draft",
     "mission.state.planning": "Planning",
     "mission.state.awaiting_approval": "Awaiting approval",
@@ -31,7 +28,6 @@
     "mission.state.completed": "Completed",
     "mission.state.failed": "Failed",
     "mission.state.aborted": "Aborted",
-
     "mission.created.subject": "Mission '{name}' created",
     "mission.created.body": "Mission '{name}' has been created by {actor} and is awaiting approval.",
     "mission.approved.subject": "Mission '{name}' approved",
@@ -42,12 +38,10 @@
     "mission.completed.body": "Mission '{name}' completed successfully.",
     "mission.failed.subject": "Mission '{name}' failed",
     "mission.failed.body": "Mission '{name}' has failed: {reason}",
-
     "threat.benign": "Benign",
     "threat.unknown": "Unknown",
     "threat.suspicious": "Suspicious",
     "threat.hostile": "Hostile",
-
     "effector.warn_acoustic": "Acoustic warning",
     "effector.warn_visual": "Visual warning",
     "effector.rf_jam": "RF jammer",
@@ -55,7 +49,6 @@
     "effector.net_capture": "Net capture",
     "effector.laser_dazzle": "Laser dazzle",
     "effector.hpm": "High-power microwave",
-
     "audit.event.mission_created": "Mission created",
     "audit.event.mission_approved": "Mission approved",
     "audit.event.mission_denied": "Mission denied",
@@ -65,14 +58,23 @@
     "audit.event.failsafe_triggered": "Fail-safe triggered",
     "audit.event.comms_loss": "Comms loss",
     "audit.event.effector_fired": "Effector fired",
-
     "compliance.status.compliant": "Compliant",
     "compliance.status.non_compliant": "Non-compliant",
     "compliance.claim.passed": "Passed",
     "compliance.claim.failed": "Failed",
-
     "airgap.enabled": "Air-gap mode enabled",
     "airgap.disabled": "Air-gap mode disabled",
-
-    "notification.high_risk_mission": "A high-risk mission is awaiting your approval."
+    "notification.high_risk_mission": "A high-risk mission is awaiting your approval.",
+    "app.tagline": "Mission Control",
+    "nav.dashboard": "Dashboard",
+    "nav.missions": "Missions",
+    "nav.vehicles": "Vehicles",
+    "nav.fleet": "Fleet",
+    "nav.threat_map": "Threat Map",
+    "nav.perception": "Perception",
+    "nav.decision_audit": "Decision Audit",
+    "nav.policies": "Policies",
+    "role.admin": "Administrator",
+    "role.operator": "Operator",
+    "role.approver": "Approver"
 }

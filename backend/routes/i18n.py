@@ -24,7 +24,8 @@ router = APIRouter()
 
 
 @router.get("/i18n/locales")
-async def list_locales(current_user: User = Depends(get_current_user)):
+async def list_locales():
+    """Public — the login page needs the locale list before auth."""
     out = []
     for code in catalog.available_locales():
         try:
@@ -41,7 +42,8 @@ async def list_locales(current_user: User = Depends(get_current_user)):
 
 
 @router.get("/i18n/locales/{code}")
-async def get_locale(code: str, current_user: User = Depends(get_current_user)):
+async def get_locale(code: str):
+    """Public — the login page needs the catalog before auth."""
     try:
         data = catalog.load(code)
     except CatalogError as e:
@@ -54,7 +56,6 @@ async def resolve(
     requested: Optional[str] = Query(None),
     accept_language: Optional[str] = Query(None),
     tenant: TenantContext = Depends(get_tenant),
-    current_user: User = Depends(get_current_user),
 ):
     # tenant_code "ug" maps to language "en" for now. A future nation
     # pack can declare its default language and we read it here.

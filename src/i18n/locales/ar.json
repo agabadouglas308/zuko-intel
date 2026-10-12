@@ -4,7 +4,6 @@
         "code": "ar",
         "direction": "rtl"
     },
-
     "common.yes": "نعم",
     "common.no": "لا",
     "common.cancel": "إلغاء",
@@ -14,14 +13,12 @@
     "common.operator": "المشغل",
     "common.approver": "الموافق",
     "common.admin": "المسؤول",
-
     "auth.login.title": "تسجيل الدخول إلى ZukoIntel",
     "auth.login.username": "اسم المستخدم",
     "auth.login.password": "كلمة المرور",
     "auth.login.submit": "تسجيل الدخول",
     "auth.login.failed": "اسم المستخدم أو كلمة المرور غير صحيحة.",
     "auth.logout": "تسجيل الخروج",
-
     "mission.state.draft": "مسودة",
     "mission.state.planning": "قيد التخطيط",
     "mission.state.awaiting_approval": "في انتظار الموافقة",
@@ -31,7 +28,6 @@
     "mission.state.completed": "مكتملة",
     "mission.state.failed": "فشلت",
     "mission.state.aborted": "أُلغيت",
-
     "mission.created.subject": "تم إنشاء المهمة '{name}'",
     "mission.created.body": "تم إنشاء المهمة '{name}' بواسطة {actor} وهي في انتظار الموافقة.",
     "mission.approved.subject": "تمت الموافقة على المهمة '{name}'",
@@ -42,12 +38,10 @@
     "mission.completed.body": "اكتملت المهمة '{name}' بنجاح.",
     "mission.failed.subject": "فشلت المهمة '{name}'",
     "mission.failed.body": "فشلت المهمة '{name}': {reason}",
-
     "threat.benign": "آمن",
     "threat.unknown": "غير معروف",
     "threat.suspicious": "مشبوه",
     "threat.hostile": "معادٍ",
-
     "effector.warn_acoustic": "تحذير صوتي",
     "effector.warn_visual": "تحذير بصري",
     "effector.rf_jam": "تشويش RF",
@@ -55,7 +49,6 @@
     "effector.net_capture": "الالتقاط بالشبكة",
     "effector.laser_dazzle": "الإبهار بالليزر",
     "effector.hpm": "موجات دقيقة عالية الطاقة",
-
     "audit.event.mission_created": "تم إنشاء المهمة",
     "audit.event.mission_approved": "تمت الموافقة على المهمة",
     "audit.event.mission_denied": "تم رفض المهمة",
@@ -65,14 +58,23 @@
     "audit.event.failsafe_triggered": "تم تنشيط الأمان",
     "audit.event.comms_loss": "فقدان الاتصال",
     "audit.event.effector_fired": "تم إطلاق المؤثر",
-
     "compliance.status.compliant": "متوافق",
     "compliance.status.non_compliant": "غير متوافق",
     "compliance.claim.passed": "نجح",
     "compliance.claim.failed": "فشل",
-
     "airgap.enabled": "وضع العزل مفعّل",
     "airgap.disabled": "وضع العزل معطّل",
-
-    "notification.high_risk_mission": "هناك مهمة عالية المخاطر في انتظار موافقتك."
+    "notification.high_risk_mission": "هناك مهمة عالية المخاطر في انتظار موافقتك.",
+    "app.tagline": "التحكم في المهمة",
+    "nav.dashboard": "لوحة المعلومات",
+    "nav.missions": "المهام",
+    "nav.vehicles": "المركبات",
+    "nav.fleet": "الأسطول",
+    "nav.threat_map": "خريطة التهديدات",
+    "nav.perception": "الإدراك",
+    "nav.decision_audit": "تدقيق القرارات",
+    "nav.policies": "السياسات",
+    "role.admin": "مسؤول",
+    "role.operator": "مشغل",
+    "role.approver": "موافق"
 }
