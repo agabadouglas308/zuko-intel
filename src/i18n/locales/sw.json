@@ -76,5 +76,12 @@
     "nav.policies": "Sera",
     "role.admin": "Msimamizi",
     "role.operator": "Opereta",
-    "role.approver": "Mthibitishaji"
+    "role.approver": "Mthibitishaji",
+    "auth.sso.or": "au",
+    "auth.sso.sign_in_with": "Ingia kwa kutumia {provider}",
+    "auth.sso.no_providers": "Hakuna watoa huduma wa kuingia kwa njia moja waliosanidiwa",
+    "auth.sso.callback.finishing": "Inakamilisha kuingia…",
+    "auth.sso.callback.failed": "Kuingia kumeshindwa",
+    "auth.sso.callback.retry": "Rudi kwenye kuingia",
+    "auth.sso.callback.missing_token": "Jibu la kuingia halikuwa na tokeni."
 }

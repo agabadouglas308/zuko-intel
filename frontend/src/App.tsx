@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from './auth'
 import { I18nProvider } from './i18n/I18nProvider'
 import Layout from './components/Layout'
 import Login from './pages/Login'
+import SSOCallback from './pages/SSOCallback'
 import Dashboard from './pages/Dashboard'
 import Missions from './pages/Missions'
 import MissionDetail from './pages/MissionDetail'
@@ -32,6 +33,7 @@ export default function App() {
         <BrowserRouter>
         <Routes>
           <Route path="/login" element={<Login />} />
+          <Route path="/sso/callback" element={<SSOCallback />} />
           <Route element={<Protected><Layout /></Protected>}>
             <Route index element={<Dashboard />} />
             <Route path="/missions" element={<Missions />} />

@@ -76,5 +76,12 @@
     "nav.policies": "السياسات",
     "role.admin": "مسؤول",
     "role.operator": "مشغل",
-    "role.approver": "موافق"
+    "role.approver": "موافق",
+    "auth.sso.or": "أو",
+    "auth.sso.sign_in_with": "تسجيل الدخول عبر {provider}",
+    "auth.sso.no_providers": "لم يتم تكوين أي مزود لتسجيل الدخول الموحد",
+    "auth.sso.callback.finishing": "جارٍ إكمال تسجيل الدخول…",
+    "auth.sso.callback.failed": "فشل تسجيل الدخول",
+    "auth.sso.callback.retry": "العودة إلى تسجيل الدخول",
+    "auth.sso.callback.missing_token": "لم تتضمن استجابة تسجيل الدخول رمزاً مميزاً."
 }

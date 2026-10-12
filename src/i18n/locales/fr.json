@@ -76,5 +76,12 @@
     "nav.policies": "Politiques",
     "role.admin": "Administrateur",
     "role.operator": "Opérateur",
-    "role.approver": "Approbateur"
+    "role.approver": "Approbateur",
+    "auth.sso.or": "ou",
+    "auth.sso.sign_in_with": "Se connecter avec {provider}",
+    "auth.sso.no_providers": "Aucun fournisseur d'identité configuré",
+    "auth.sso.callback.finishing": "Finalisation de la connexion…",
+    "auth.sso.callback.failed": "Échec de la connexion",
+    "auth.sso.callback.retry": "Retour à la connexion",
+    "auth.sso.callback.missing_token": "La réponse de connexion ne contenait pas de jeton."
 }

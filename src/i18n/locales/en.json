@@ -76,5 +76,12 @@
     "nav.policies": "Policies",
     "role.admin": "Administrator",
     "role.operator": "Operator",
-    "role.approver": "Approver"
+    "role.approver": "Approver",
+    "auth.sso.or": "or",
+    "auth.sso.sign_in_with": "Sign in with {provider}",
+    "auth.sso.no_providers": "No single sign-on providers configured",
+    "auth.sso.callback.finishing": "Completing sign-in…",
+    "auth.sso.callback.failed": "Sign-in failed",
+    "auth.sso.callback.retry": "Return to sign-in",
+    "auth.sso.callback.missing_token": "The sign-in response did not include a token."
 }

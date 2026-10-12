@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth'
+import SSOButton from '../i18n/SSOButton'
 
 export default function Login() {
   const { login } = useAuth()
@@ -49,7 +50,8 @@ export default function Login() {
         >
           {busy ? 'Signing in...' : 'Sign in'}
         </button>
-      </form>
+              <SSOButton email={typeof username !== 'undefined' ? username : undefined} />
+        </form>
     </div>
   )
 }
