@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from backend.models import PerceptionEvent
 from backend.services.understanding_service import understanding_service
+from src.util.time import utcnow
 
 
 # ---------------------------------------------------------------------------
@@ -252,7 +253,7 @@ class PerceptionService:
         if threat_level:
             q = q.filter(PerceptionEvent.threat_level == threat_level)
         if since_minutes:
-            cutoff = datetime.utcnow() - timedelta(minutes=since_minutes)
+            cutoff = utcnow() - timedelta(minutes=since_minutes)
             q = q.filter(PerceptionEvent.timestamp >= cutoff)
 
         total = q.count()

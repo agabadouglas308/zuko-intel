@@ -12,6 +12,7 @@ mission_failed event so downstream tooling can see why.
 import logging
 from datetime import datetime, timedelta
 from typing import List, Dict
+from src.util.time import utcnow
 
 logger = logging.getLogger("recovery.service")
 
@@ -36,7 +37,7 @@ class RecoveryService:
         db = SessionLocal()
         recovered: List[Dict] = []
         try:
-            cutoff = datetime.utcnow() - timedelta(seconds=STALE_SECONDS)
+            cutoff = utcnow() - timedelta(seconds=STALE_SECONDS)
 
             orphans = (
                 db.query(Mission)
@@ -63,7 +64,7 @@ class RecoveryService:
                     )
                     continue
 
-                age = (datetime.utcnow() - last_seen).total_seconds()
+                age = (utcnow() - last_seen).total_seconds()
                 reason = (
                     f"Backend restarted while mission was in '{m.state.value}' state "
                     f"(last activity {age:.0f}s ago)"
@@ -80,7 +81,7 @@ class RecoveryService:
                 # Transition
                 m.state = MissionState.FAILED
                 m.error_message = reason
-                m.completed_at = datetime.utcnow()
+                m.completed_at = utcnow()
 
                 recovered.append({
                     "mission_id": m.id,

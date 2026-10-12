@@ -8,6 +8,7 @@ from backend.database import get_db
 from backend.models import ApprovalRequest, ApprovalStatus, User
 from backend.routes.auth import get_current_user
 from backend.dependencies import require_role
+from src.util.time import utcnow
 
 router = APIRouter()
 
@@ -103,7 +104,7 @@ def approve_request(
 
     approval.status = ApprovalStatus.APPROVED
     approval.approver_id = current_user.id
-    approval.resolved_at = datetime.utcnow()
+    approval.resolved_at = utcnow()
     approval.reason = data.reason
     db.commit()
     db.refresh(approval)
@@ -136,7 +137,7 @@ def deny_request(
 
     approval.status = ApprovalStatus.DENIED
     approval.approver_id = current_user.id
-    approval.resolved_at = datetime.utcnow()
+    approval.resolved_at = utcnow()
     approval.reason = data.reason
     db.commit()
     db.refresh(approval)

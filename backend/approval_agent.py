@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from backend.models import ApprovalRequest, ApprovalStatus, Tool, ToolPermission, User
 from backend.database import SessionLocal
+from src.util.time import utcnow
 
 class ApprovalService:
     """
@@ -59,7 +60,7 @@ class ApprovalService:
             return False
         approval.status = ApprovalStatus.APPROVED
         approval.approver_id = self.current_user.id
-        approval.resolved_at = datetime.utcnow()
+        approval.resolved_at = utcnow()
         approval.reason = reason
         self.db.commit()
         return True
@@ -74,7 +75,7 @@ class ApprovalService:
             return False
         approval.status = ApprovalStatus.DENIED
         approval.approver_id = self.current_user.id
-        approval.resolved_at = datetime.utcnow()
+        approval.resolved_at = utcnow()
         approval.reason = reason
         self.db.commit()
         return True
@@ -83,12 +84,12 @@ class ApprovalService:
         """
         Async polling for approval status. Does NOT block the event loop.
         """
-        start_time = datetime.utcnow()
+        start_time = utcnow()
         while True:
             status = self.get_status(request_id)
             if status["status"] != "pending":
                 return status
-            elapsed = (datetime.utcnow() - start_time).total_seconds()
+            elapsed = (utcnow() - start_time).total_seconds()
             if elapsed > timeout:
                 raise TimeoutError(f"Approval request {request_id} timed out")
             await asyncio.sleep(poll_interval)

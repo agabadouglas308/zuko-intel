@@ -1,6 +1,7 @@
 import json
 import datetime
 import os
+from src.util.time import utcnow
 
 # Use a relative path inside the project
 LOG_FILE = "logs/audit.jsonl"
@@ -9,7 +10,7 @@ class AuditLogger:
     @staticmethod
     def log(action: str, details: dict):
         entry = {
-            "timestamp": datetime.datetime.utcnow().isoformat() + "Z",
+            "timestamp": utcnow().isoformat() + "Z",
             "action": action,
             "details": details
         }

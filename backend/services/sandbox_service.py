@@ -12,6 +12,7 @@ from backend.models import User, ToolPermission, SandboxExecution
 from src.sandbox.manager import SandboxManager
 from src.governance.audit_logger import AuditLogger
 from src.sandbox.config import SandboxConfig
+from src.util.time import utcnow
 
 logger = logging.getLogger("sandbox.service")
 
@@ -146,7 +147,7 @@ class SandboxService:
                     "stderr": result.get("stderr"),
                     "exit_code": result.get("exit_code"),
                 }
-                execution.completed_at = datetime.utcnow()
+                execution.completed_at = utcnow()
                 execution.execution_time_ms = elapsed_ms
                 self.db.commit()
 
@@ -171,7 +172,7 @@ class SandboxService:
         except TimeoutError as e:
             execution.status = "timeout"
             execution.error_message = str(e)
-            execution.completed_at = datetime.utcnow()
+            execution.completed_at = utcnow()
             self.db.commit()
             AuditLogger.log(
                 "SANDBOX_TIMEOUT",
@@ -182,7 +183,7 @@ class SandboxService:
         except Exception as e:
             execution.status = "failed"
             execution.error_message = str(e)
-            execution.completed_at = datetime.utcnow()
+            execution.completed_at = utcnow()
             self.db.commit()
             AuditLogger.log(
                 "SANDBOX_FAILED",
@@ -205,7 +206,7 @@ class SandboxService:
             tool_name=tool_name,
             parameters=parameters,
             status=status,
-            started_at=datetime.utcnow(),
+            started_at=utcnow(),
         )
 
     def _log_failed_execution(
@@ -213,7 +214,7 @@ class SandboxService:
     ):
         execution = self._create_execution_record(tool_name, parameters, status)
         execution.error_message = error
-        execution.completed_at = datetime.utcnow()
+        execution.completed_at = utcnow()
         self.db.add(execution)
         self.db.commit()
         AuditLogger.log(

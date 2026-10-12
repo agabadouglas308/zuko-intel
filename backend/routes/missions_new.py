@@ -67,6 +67,7 @@ advisor = MissionAdvisor()
 
 
 from pydantic import Field, field_validator
+from src.util.time import utcnow
 
 
 class MissionCreateRequest(BaseModel):
@@ -382,7 +383,7 @@ async def approve_mission(
         from datetime import datetime
         linked.status = ApprovalStatus.APPROVED
         linked.approver_id = current_user.id
-        linked.resolved_at = datetime.utcnow()
+        linked.resolved_at = utcnow()
 
     # Transition the mission
     mission.state = MissionState.APPROVED
@@ -746,7 +747,7 @@ async def deny_mission(
     if linked:
         linked.status = ApprovalStatus.DENIED
         linked.approver_id = current_user.id
-        linked.resolved_at = datetime.utcnow()
+        linked.resolved_at = utcnow()
         linked.reason = body.reason
 
     mission.state = MissionState.ABORTED

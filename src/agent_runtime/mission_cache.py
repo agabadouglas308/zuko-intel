@@ -20,6 +20,7 @@ import logging
 import os
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from src.util.time import utcnow
 
 logger = logging.getLogger("agent.cache")
 
@@ -42,7 +43,7 @@ class MissionCache:
         payload = {
             "mission_id": mission_id,
             "plan": plan,
-            "saved_at": datetime.utcnow().isoformat() + "Z",
+            "saved_at": utcnow().isoformat() + "Z",
         }
         payload["integrity_hash"] = self._hash(payload)
 

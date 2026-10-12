@@ -18,6 +18,7 @@ import io
 from backend.database import get_db
 from backend.models import AuditLog, User
 from backend.routes.auth import get_current_user
+from src.util.time import utcnow
 
 router = APIRouter()
 
@@ -37,7 +38,7 @@ async def query_audit_log(
     if current_user.role not in ("admin", "approver"):
         raise HTTPException(403, "Only admin/approver can read the audit log")
 
-    cutoff = datetime.utcnow() - timedelta(minutes=since_minutes)
+    cutoff = utcnow() - timedelta(minutes=since_minutes)
 
     q = db.query(AuditLog).filter(AuditLog.timestamp >= cutoff)
     if action:

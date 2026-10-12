@@ -37,6 +37,7 @@ from src.fleet import (
     fleet_event_buffer,
 )
 from src.c2 import C2Event, c2_dispatcher
+from src.util.time import utcnow
 
 
 logger = logging.getLogger("mce.service")
@@ -212,7 +213,7 @@ class MCEService:
                 logger.exception("Failed to append execution node")
 
             mission.state = MissionState.EXECUTING
-            mission.started_at = datetime.utcnow()
+            mission.started_at = utcnow()
             db.commit()
 
             plan = mission.plan or []
@@ -283,7 +284,7 @@ class MCEService:
 
             if self._aborted.get(mission_id):
                 mission.state = MissionState.ABORTED
-                mission.completed_at = datetime.utcnow()
+                mission.completed_at = utcnow()
                 mission.error_message = "Aborted by operator"
                 db.commit()
                 self._log_event(db, mission_id, "mission_aborted", "system", {})
@@ -304,7 +305,7 @@ class MCEService:
                 return
 
             mission.state = MissionState.COMPLETED
-            mission.completed_at = datetime.utcnow()
+            mission.completed_at = utcnow()
             db.commit()
             self._log_event(db, mission_id, "mission_completed", "system", {})
             AuditLogger.log("MISSION_COMPLETED", {"mission_id": mission_id})
@@ -402,7 +403,7 @@ class MCEService:
         from backend.models import MissionState
         mission.state = MissionState.FAILED
         mission.error_message = f"Fail-safe: {decision['reason']}"
-        mission.completed_at = datetime.utcnow()
+        mission.completed_at = utcnow()
         db.commit()
 
         # Mark this mission as aborted in-memory so all running loops exit
@@ -442,7 +443,7 @@ class MCEService:
                 continue
 
             task_row.state = TaskState.RUNNING
-            task_row.started_at = datetime.utcnow()
+            task_row.started_at = utcnow()
             db.commit()
             self._log_event(db, mission.id, "task_start", "system", {
                 "task_id": task_row.id,
@@ -458,12 +459,12 @@ class MCEService:
 
             if not success:
                 task_row.state = TaskState.FAILED
-                task_row.completed_at = datetime.utcnow()
+                task_row.completed_at = utcnow()
                 db.commit()
                 return False
 
             task_row.state = TaskState.COMPLETED
-            task_row.completed_at = datetime.utcnow()
+            task_row.completed_at = utcnow()
             db.commit()
             self._log_event(db, mission.id, "task_end", "system", {
                 "task_type": task_row.task_type,
@@ -662,7 +663,7 @@ class MCEService:
         try:
             m = db.query(Mission).filter(Mission.id == mission_id).first()
             if m:
-                m.last_heartbeat = datetime.utcnow()
+                m.last_heartbeat = utcnow()
                 db.commit()
         except Exception:
             logger.exception("Heartbeat update failed for %s", mission_id)
@@ -771,7 +772,7 @@ class MCEService:
     def _fail_mission(self, db: Session, mission: Mission, reason: str):
         mission.state = MissionState.FAILED
         mission.error_message = reason
-        mission.completed_at = datetime.utcnow()
+        mission.completed_at = utcnow()
         db.commit()
         self._log_event(db, mission.id, "mission_failed", "system", {"reason": reason})
         AuditLogger.log("MISSION_FAILED", {"mission_id": mission.id, "reason": reason})
@@ -817,7 +818,7 @@ class MCEService:
                 return result
 
             mission.state = MissionState.ABORTED
-            mission.completed_at = datetime.utcnow()
+            mission.completed_at = utcnow()
             mission.error_message = "Aborted by operator"
 
             db.add(MissionEvent(
@@ -979,7 +980,7 @@ class MCEService:
 
         self._reallocation_requests[mission_id] = {
             "reason": reason,
-            "requested_at": datetime.utcnow().isoformat(),
+            "requested_at": utcnow().isoformat(),
         }
         logger.info(
             "Reallocation requested for mission %s: %s", mission_id, reason,

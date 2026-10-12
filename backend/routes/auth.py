@@ -15,6 +15,7 @@ from backend.services.auth_rate_limiter import login_limiter
 from backend.models import User, SSOConfig, Tenant
 from backend.services.sso_service import sso_service, SSOServiceError
 from src.sso import oidc_service, state_store, OIDCError
+from src.util.time import utcnow
 
 router = APIRouter()
 
@@ -68,9 +69,9 @@ def get_password_hash(password):
 def create_access_token(data: dict, expires_delta: timedelta = None):
     to_encode = data.copy()
     if expires_delta:
-        expire = datetime.utcnow() + expires_delta
+        expire = utcnow() + expires_delta
     else:
-        expire = datetime.utcnow() + timedelta(minutes=15)
+        expire = utcnow() + timedelta(minutes=15)
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt

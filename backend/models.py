@@ -5,6 +5,7 @@ from sqlalchemy.sql import func
 import enum
 
 from backend.database import Base
+from src.util.time import utcnow
 
 class Tenant(Base):
     """
@@ -222,8 +223,8 @@ class Vehicle(Base):
     #   }
     capabilities = Column(JSON, nullable=True)
 
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
-    updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
 class VehicleTelemetry(Base):

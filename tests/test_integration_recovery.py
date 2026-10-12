@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime, timedelta
 
 import pytest
+from src.util.time import utcnow
 
 
 pytestmark = pytest.mark.asyncio
@@ -24,8 +25,8 @@ async def _insert_orphaned_mission(age_seconds: int):
             constraints={},
             assigned_vehicles=[],
             created_by="test",
-            started_at=datetime.utcnow() - timedelta(seconds=age_seconds),
-            last_heartbeat=datetime.utcnow() - timedelta(seconds=age_seconds),
+            started_at=utcnow() - timedelta(seconds=age_seconds),
+            last_heartbeat=utcnow() - timedelta(seconds=age_seconds),
         )
         db.add(mission)
         db.commit()

@@ -8,6 +8,7 @@ from typing import Dict, Any, Optional
 
 from src.sandbox.config import SandboxConfig
 from src.governance.audit_logger import AuditLogger
+from src.util.time import utcnow
 
 
 class SandboxManager:
@@ -64,7 +65,7 @@ class SandboxManager:
                 "exit_code": result.returncode,
                 "execution_time": round(elapsed, 2),
                 "language": language,
-                "timestamp": datetime.utcnow().isoformat() + "Z"
+                "timestamp": utcnow().isoformat() + "Z"
             }
             self._save_output(execution_id, output)
             AuditLogger.log("SANDBOX_EXECUTION", {
@@ -81,7 +82,7 @@ class SandboxManager:
                 "exit_code": -1,
                 "execution_time": timeout,
                 "language": language,
-                "timestamp": datetime.utcnow().isoformat() + "Z"
+                "timestamp": utcnow().isoformat() + "Z"
             }
             self._save_output(execution_id, output)
             AuditLogger.log("SANDBOX_TIMEOUT", {"execution_id": execution_id})
@@ -94,7 +95,7 @@ class SandboxManager:
                 "exit_code": -2,
                 "execution_time": 0,
                 "language": language,
-                "timestamp": datetime.utcnow().isoformat() + "Z"
+                "timestamp": utcnow().isoformat() + "Z"
             }
 
     def _save_output(self, execution_id: str, output: Dict[str, Any]):
