@@ -1,3 +1,8 @@
+# NOTE: This unit targets a BARE-METAL deployment (backend running
+# from a Python venv on the host; nginx proxies to 127.0.0.1:8001
+# via deploy/nginx-baremetal.conf). For the docker-compose path
+# (deploy/docker-compose.yml), these systemd units are NOT used.
+
 [Unit]
 Description=ZukoIntel Backend
 After=network.target postgresql.service

@@ -93,3 +93,7 @@ runs/
 data/drone_dataset/
 logs/c2_events.jsonl
 deploy/.env
+
+# Patch-session review dumps (zuko_*.txt)
+zuko_*.txt
+*.bak_sso*

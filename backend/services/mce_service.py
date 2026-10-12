@@ -1,10 +1,11 @@
-import time
 """
 Mission Control Engine — background executor.
 
 Drives one or more simulation vehicles through a mission task graph.
 Runs in-process with FastAPI.
 """
+
+import time
 
 import asyncio
 import logging

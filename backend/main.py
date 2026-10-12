@@ -158,7 +158,7 @@ _check_schema_revision()
 
 app = FastAPI(
     title=settings.APP_NAME,
-    version="0.1.0",
+    version=settings.APP_VERSION,
     debug=settings.DEBUG,
     lifespan=lifespan,
 )

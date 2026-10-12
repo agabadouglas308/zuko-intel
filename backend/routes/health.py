@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from backend.database import get_db
+from backend.config import settings
 from backend.schemas import HealthResponse
 
 router = APIRouter()
@@ -10,6 +11,6 @@ async def health_check(db: Session = Depends(get_db)):
     db_status = "connected" if db else "disconnected"
     return {
         "status": "ok",
-        "version": "0.1.0",
+        "version": settings.APP_VERSION,
         "database": db_status
     }

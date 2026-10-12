@@ -5,7 +5,7 @@ Wants=zukointel-backend.service
 
 [Service]
 Type=simple
-ExecStart=/usr/sbin/nginx -g "daemon off;" -c /opt/zukointel/deploy/nginx.conf
+ExecStart=/usr/sbin/nginx -g "daemon off;" -c /opt/zukointel/deploy/nginx-baremetal.conf
 Restart=on-failure
 RestartSec=5
 

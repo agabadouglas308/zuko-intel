@@ -9,6 +9,7 @@ class Settings:
     ALGORITHM: str = os.getenv("ALGORITHM", "HS256")
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
     APP_NAME: str = os.getenv("APP_NAME", "ZukoIntel")
+    APP_VERSION: str = os.getenv("APP_VERSION", "0.32.0")
     DEBUG: bool = os.getenv("DEBUG", "true").lower() == "true"
 
     # Simulation geographic origin
