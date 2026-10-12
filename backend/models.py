@@ -6,6 +6,29 @@ import enum
 
 from backend.database import Base
 
+class Tenant(Base):
+    """
+    A sovereign customer deployment. Every user and every scoped
+    resource (mission, perception event, track, fleet, policy) belongs
+    to exactly one tenant.
+
+    One ZukoIntel install can host multiple tenants; queries are scoped
+    so a user in tenant A never sees tenant B's data.
+    """
+    __tablename__ = "tenants"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    code = Column(String(16), unique=True, nullable=False, index=True)   # "ug", "ke"
+    display_name = Column(String(128), nullable=False)
+    status = Column(String(32), nullable=False, default="active", index=True)
+    # Optional link to a nation pack, if the tenant was provisioned from one.
+    nation_pack_id = Column(String(64), nullable=True)
+    # Free-form
+    tenant_metadata = Column("metadata", JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+
 class MissionStatus(str, enum.Enum):
     PLANNING = "planning"
     AWAITING_APPROVAL = "awaiting_approval"
@@ -62,6 +85,9 @@ class User(Base):
     hashed_password = Column(String(255), nullable=False)
     role = Column(String(50), default="operator")
     is_active = Column(Integer, default=1)
+    # Tenant scoping. Nullable to allow the migration to backfill
+    # existing users before the enforcement layer turns on.
+    tenant_id = Column(String(36), nullable=True, index=True)
 
 class Tool(Base):
     __tablename__ = "tools"

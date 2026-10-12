@@ -56,6 +56,19 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"[startup] Mission recovery failed: {e}", flush=True)
 
+    # Phase 12.2 — ensure the default tenant exists and backfill users
+    try:
+        from backend.services.tenant_service import tenant_service
+        from backend.database import SessionLocal
+        db = SessionLocal()
+        try:
+            default_t = tenant_service.ensure_default(db)
+            print(f"[startup] Default tenant: {default_t.code} ({default_t.display_name})", flush=True)
+        finally:
+            db.close()
+    except Exception as e:
+        print(f"[startup] Tenant bootstrap failed: {e}", flush=True)
+
     # Read air-gap mode from environment (must be first — services read it)
     try:
         from src.system.airgap import airgap

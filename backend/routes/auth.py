@@ -142,10 +142,24 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(),
     # Clear any failures on success
     login_limiter.record_success(form_data.username, client_ip)
 
+    # Phase 12.2 — include tenant claim in the JWT so downstream
+    # middleware can resolve the caller's tenant without a DB lookup.
+    tenant_code = None
+    if getattr(user, "tenant_id", None):
+        from backend.models import Tenant
+        t = db.query(Tenant).filter(Tenant.id == user.tenant_id).first()
+        if t is not None:
+            tenant_code = t.code
+
     access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
-        data={"sub": user.username, "role": user.role},
-        expires_delta=access_token_expires
+        data={
+            "sub": user.username,
+            "role": user.role,
+            "tenant_id": user.tenant_id,
+            "tenant": tenant_code,
+        },
+        expires_delta=access_token_expires,
     )
     return {"access_token": access_token, "token_type": "bearer"}
 
