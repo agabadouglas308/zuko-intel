@@ -56,6 +56,14 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"[startup] Mission recovery failed: {e}", flush=True)
 
+    # Configure C2 integration from environment
+    try:
+        from src.c2 import setup_from_env
+        setup_from_env()
+        print("[startup] C2 dispatcher configured", flush=True)
+    except Exception as e:
+        print(f"[startup] C2 configuration failed: {e}", flush=True)
+
     # Launch the perception watcher
     try:
         await perception_watcher.start()

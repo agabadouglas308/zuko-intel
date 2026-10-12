@@ -35,6 +35,7 @@ from src.fleet import (
     fleet_registry,
     fleet_event_buffer,
 )
+from src.c2 import C2Event, c2_dispatcher
 
 
 logger = logging.getLogger("mce.service")
@@ -721,6 +722,19 @@ class MCEService:
         )
         db.add(evt)
         db.commit()
+
+        # Phase 11.1 — mirror this event to the C2 dispatcher.
+        # Fire-and-forget; failures never block the mission loop.
+        try:
+            c2_event = C2Event.from_mission_event(
+                mission_id=mission_id,
+                event_type=event_type,
+                actor=actor,
+                details=details,
+            )
+            c2_dispatcher.dispatch_async(c2_event)
+        except Exception:
+            logger.exception("C2 dispatch failed for %s", event_type)
 
 
     def _close_decision_chains(

@@ -91,3 +91,4 @@ sample.mp4
 *.pt
 runs/
 data/drone_dataset/
+logs/c2_events.jsonl

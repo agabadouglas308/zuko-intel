@@ -30,6 +30,32 @@ from src.capability.profile import CapabilityProfile
 from src.mce.llm.advisor import MissionAdvisor
 from src.governance.audit_logger import AuditLogger
 
+def _emit_mission_event(db, **kwargs):
+    """
+    Persist a mission event to the DB AND mirror it to the C2 dispatcher.
+
+    Mirrors MCEService._log_event for the pre-execution events that the
+    route layer logs directly (approval_requested, policy_evaluated,
+    plan_validated, mission_approved, mission_denied). Without this,
+    a defence customer's commander sees a mission only when it starts
+    executing — not when it is proposed.
+    """
+    evt = MissionEvent(**kwargs)
+    db.add(evt)
+    db.commit()
+    try:
+        from src.c2 import C2Event, c2_dispatcher
+        c2_dispatcher.dispatch_async(C2Event.from_mission_event(
+            mission_id=kwargs.get("mission_id"),
+            event_type=kwargs.get("event_type", "unknown"),
+            actor=kwargs.get("actor"),
+            details=kwargs.get("details") or {},
+        ))
+    except Exception:
+        pass
+    return evt
+
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
@@ -244,7 +270,7 @@ async def create_mission(
         db.commit()
 
         # Emit event so the mission timeline shows why it's waiting
-        db.add(MissionEvent(
+        _emit_mission_event(db,
             mission_id=mission.id,
             event_type="approval_requested",
             actor="system",
@@ -253,27 +279,24 @@ async def create_mission(
                 "risk_level": policy_result["risk_level"],
                 "reasons": policy_result["reasons"],
             },
-        ))
-        db.commit()
+        )
 
     # Also record the policy evaluation as a mission event
-    db.add(MissionEvent(
+    _emit_mission_event(db,
         mission_id=mission.id,
         event_type="policy_evaluated",
         actor="system",
         details=policy_result,
-    ))
-    db.commit()
+    )
 
     # Store the PCS result as an event
-    evt = MissionEvent(
+    _emit_mission_event(
+        db,
         mission_id=mission.id,
         event_type="plan_validated",
         actor="system",
         details=pcs_result,
     )
-    db.add(evt)
-    db.commit()
 
     AuditLogger.log("MISSION_CREATED", {
         "mission_id": mission.id,
@@ -364,13 +387,12 @@ async def approve_mission(
     db.commit()
 
     # Emit event
-    db.add(MissionEvent(
+    _emit_mission_event(db,
         mission_id=mission.id,
         event_type="mission_approved",
         actor=current_user.username,
         details={"approval_request_id": linked.request_id if linked else None},
-    ))
-    db.commit()
+    )
 
     # Append an approval node to any decision chain that is linked to
     # this mission. Fail-soft: if there is no chain, nothing happens.
@@ -712,13 +734,12 @@ async def deny_mission(
     mission.error_message = f"Denied: {body.reason}"
     db.commit()
 
-    db.add(MissionEvent(
+    _emit_mission_event(db,
         mission_id=mission.id,
         event_type="mission_denied",
         actor=current_user.username,
         details={"reason": body.reason},
-    ))
-    db.commit()
+    )
 
     AuditLogger.log("MISSION_DENIED", {"mission_id": mission.id, "reason": body.reason})
 
