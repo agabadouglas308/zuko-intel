@@ -29,6 +29,49 @@ class Tenant(Base):
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
 
 
+class SSOConfig(Base):
+    """
+    One OIDC integration for one tenant.
+
+    A ministry's IT team creates this via the admin API, then their
+    staff authenticate at their own IdP. ZukoIntel receives the OIDC
+    authorization code, exchanges it for tokens, verifies the ID
+    token, and issues a ZukoIntel JWT.
+
+    NOTE: client_secret is stored plaintext. For a defence deployment
+    this should be encrypted at rest (Phase 12.5 hardening adds a
+    KEK-backed envelope). For now, store on a filesystem with strict
+    permissions.
+    """
+    __tablename__ = "sso_configs"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id = Column(String(36), nullable=False, index=True)
+    display_name = Column(String(128), nullable=False)
+    # OIDC issuer URL. Discovery doc is fetched from
+    # <issuer>/.well-known/openid-configuration
+    issuer = Column(String(255), nullable=False, unique=True, index=True)
+    client_id = Column(String(255), nullable=False)
+    client_secret = Column(String(255), nullable=False)
+    # Where the IdP should redirect after auth. Must match the
+    # IdP's allow-list exactly.
+    redirect_uri = Column(String(255), nullable=False)
+    # Emails ending in this domain resolve to this SSO config.
+    # e.g. "mod.gov.ug" -> ug tenant, Azure AD.
+    email_domain = Column(String(128), nullable=False, index=True)
+    # Role assigned to auto-provisioned users. Overridable by
+    # role_mapping below.
+    default_role = Column(String(50), default="operator")
+    # JSON map of IdP group name -> ZukoIntel role.
+    # e.g. {"Zuko-Admins": "admin", "Zuko-Approvers": "approver"}
+    role_mapping = Column(JSON, nullable=True)
+    # If 0, only previously-provisioned users may log in.
+    auto_provision = Column(Integer, default=1)
+    active = Column(Integer, default=1, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+
 class MissionStatus(str, enum.Enum):
     PLANNING = "planning"
     AWAITING_APPROVAL = "awaiting_approval"
@@ -88,6 +131,13 @@ class User(Base):
     # Tenant scoping. Nullable to allow the migration to backfill
     # existing users before the enforcement layer turns on.
     tenant_id = Column(String(36), nullable=True, index=True)
+    # Phase 12.4 — national identity.
+    # auth_source: "local" (password) or "sso" (OIDC)
+    auth_source = Column(String(16), default="local", nullable=False, index=True)
+    # For SSO users, the pair (issuer, subject) uniquely identifies
+    # them at the IdP. Both indexed so login lookup is O(1).
+    sso_subject = Column(String(255), nullable=True, index=True)
+    sso_issuer = Column(String(255), nullable=True, index=True)
 
 class Tool(Base):
     __tablename__ = "tools"

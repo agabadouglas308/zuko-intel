@@ -273,3 +273,15 @@ def operator_headers(operator_token):
 @pytest.fixture
 def approver_headers(approver_token):
     return {"Authorization": f"Bearer {approver_token}"}
+
+
+# ---------------------------------------------------------------------------
+# Raw DB session fixture for tests that bypass HTTP
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def db_session():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()

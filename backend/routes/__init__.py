@@ -18,3 +18,4 @@ from . import compliance
 from . import system
 from . import nations
 from . import i18n
+from . import sso_admin

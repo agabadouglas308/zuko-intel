@@ -6,12 +6,15 @@ from datetime import datetime, timedelta
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from pydantic import BaseModel
+from typing import Optional, Dict, List, Any
 import os
 
 from backend.database import get_db
 from backend.services.ws_ticket_service import ws_ticket_service
 from backend.services.auth_rate_limiter import login_limiter
-from backend.models import User
+from backend.models import User, SSOConfig, Tenant
+from backend.services.sso_service import sso_service, SSOServiceError
+from src.sso import oidc_service, state_store, OIDCError
 
 router = APIRouter()
 
@@ -196,3 +199,169 @@ def create_ws_ticket(current_user: User = Depends(get_current_user)):
     """
     ticket, ttl = ws_ticket_service.issue(current_user.username)
     return WSTicket(ticket=ticket, expires_in=ttl)
+
+# ===========================================================================
+# Phase 12.4 — SSO (OIDC) endpoints
+# ===========================================================================
+
+from fastapi.responses import RedirectResponse
+
+
+@router.get("/auth/sso/providers")
+def sso_providers(db: Session = Depends(get_db)):
+    """
+    Public — the login page needs to know which IdPs are available.
+    Returns the display names only; no secrets.
+    """
+    configs = sso_service.list_active_configs(db)
+    return {
+        "providers": [
+            {
+                "id": c.id,
+                "display_name": c.display_name,
+                "email_domain": c.email_domain,
+            }
+            for c in configs
+        ]
+    }
+
+
+class SSOStartRequest(BaseModel):
+    email: Optional[str] = None
+    config_id: Optional[str] = None
+
+
+@router.get("/auth/sso/start")
+async def sso_start(
+    email: Optional[str] = None,
+    config_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """
+    Kick off the OIDC flow. Resolve the config either from an explicit
+    config_id or by matching the email domain. Redirect to the IdP's
+    authorization endpoint with a fresh state + nonce.
+    """
+    config: Optional[SSOConfig] = None
+    if config_id:
+        config = sso_service.get_config(db, config_id)
+    elif email:
+        config = sso_service.find_config_by_domain(db, email)
+
+    if config is None or not config.active:
+        raise HTTPException(404, "No SSO provider matched")
+
+    # Discovery
+    try:
+        doc = await oidc_service.discover(config.issuer)
+    except OIDCError as e:
+        raise HTTPException(502, f"SSO provider unavailable: {e}")
+
+    # Create state + nonce
+    pending = state_store.create(config.id)
+
+    # Build redirect
+    authorize_url = oidc_service.build_authorize_url(
+        doc=doc,
+        client_id=config.client_id,
+        redirect_uri=config.redirect_uri,
+        state=pending.state,
+        nonce=pending.nonce,
+    )
+    return RedirectResponse(authorize_url, status_code=302)
+
+
+@router.get("/auth/sso/callback")
+async def sso_callback(
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
+    error_description: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """
+    Receive the IdP's callback. Validate state, exchange the code,
+    verify the ID token, find-or-create the user, issue a ZukoIntel JWT.
+    """
+    if error:
+        raise HTTPException(400, f"SSO error: {error}: {error_description or ''}")
+    if not code or not state:
+        raise HTTPException(400, "Missing code or state")
+
+    pending = state_store.consume(state)
+    if pending is None:
+        raise HTTPException(400, "Invalid or expired state")
+
+    config = sso_service.get_config(db, pending.config_id)
+    if config is None or not config.active:
+        raise HTTPException(400, "SSO config no longer active")
+
+    # Discovery
+    try:
+        doc = await oidc_service.discover(config.issuer)
+    except OIDCError as e:
+        raise HTTPException(502, f"SSO provider unavailable: {e}")
+
+    # Exchange code for tokens
+    try:
+        tokens = await oidc_service.exchange_code(
+            doc=doc,
+            client_id=config.client_id,
+            client_secret=config.client_secret,
+            redirect_uri=config.redirect_uri,
+            code=code,
+        )
+    except OIDCError as e:
+        raise HTTPException(401, f"Token exchange failed: {e}")
+
+    id_token = tokens.get("id_token")
+    if not id_token:
+        raise HTTPException(401, "IdP did not return an id_token")
+
+    # Verify
+    try:
+        claims = await oidc_service.verify_id_token(
+            doc=doc,
+            id_token=id_token,
+            audience=config.client_id,
+            nonce=pending.nonce,
+            issuer=config.issuer,
+        )
+    except OIDCError as e:
+        raise HTTPException(401, f"ID token verification failed: {e}")
+
+    # Find or create local user
+    try:
+        user = sso_service.find_or_create_user(db, config, claims)
+    except SSOServiceError as e:
+        raise HTTPException(403, str(e))
+
+    if not user.is_active:
+        raise HTTPException(400, "Inactive user")
+
+    # Issue ZukoIntel JWT — same shape as the local login path.
+    tenant_code = None
+    if user.tenant_id:
+        t = db.query(Tenant).filter(Tenant.id == user.tenant_id).first()
+        if t is not None:
+            tenant_code = t.code
+
+    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    access_token = create_access_token(
+        data={
+            "sub": user.username,
+            "role": user.role,
+            "tenant_id": user.tenant_id,
+            "tenant": tenant_code,
+            "auth_source": "sso",
+        },
+        expires_delta=access_token_expires,
+    )
+
+    # Redirect to frontend callback handler
+    # The frontend reads ?token= and stores it.
+    from urllib.parse import urlencode
+    from backend.config import settings as _s
+    frontend_base = _s.ALLOWED_ORIGINS.split(",")[0].strip() or "http://localhost:5173"
+    qs = urlencode({"token": access_token, "provider": config.display_name})
+    return RedirectResponse(f"{frontend_base}/sso/callback?{qs}", status_code=302)
