@@ -23,6 +23,7 @@ const API_PREFIXES = [
   'reaction-policy',
   'fleet',
   'tracks',
+  'compliance',
 ]
 
 // Regex: /(auth|missions|...)/...
