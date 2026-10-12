@@ -1,0 +1,75 @@
+# ZukoIntel on-prem stack.
+#
+#   cd deploy
+#   cp .env.example .env          # edit as needed
+#   docker compose up -d
+#
+# Services:
+#   zukointel-postgres    data store
+#   zukointel-backend     FastAPI (port 8001, internal only)
+#   zukointel-frontend    nginx + built React app (port 8080 public)
+
+services:
+  zukointel-postgres:
+    image: postgres:16-alpine
+    container_name: zukointel-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-zuko}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-zuko_intel}
+    volumes:
+      - zukointel_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-zuko}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - zukointel
+
+  zukointel-backend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    image: zukointel-backend:latest
+    container_name: zukointel-backend
+    restart: unless-stopped
+    depends_on:
+      zukointel-postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-zuko}:${POSTGRES_PASSWORD}@zukointel-postgres:5432/${POSTGRES_DB:-zuko_intel}
+    volumes:
+      - ../logs:/app/logs
+      - ../sandbox_outputs:/app/sandbox_outputs
+      - ../models:/app/models
+      - ../data:/app/data
+    # Run migrations, then start the server.
+    command: >
+      sh -c "alembic upgrade head && uvicorn backend.main:app --host 0.0.0.0 --port 8001"
+    networks:
+      - zukointel
+
+  zukointel-frontend:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.frontend
+    image: zukointel-frontend:latest
+    container_name: zukointel-frontend
+    restart: unless-stopped
+    depends_on:
+      - zukointel-backend
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    networks:
+      - zukointel
+
+volumes:
+  zukointel_pgdata:
+
+networks:
+  zukointel:
+    driver: bridge

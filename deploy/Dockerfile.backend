@@ -1,0 +1,53 @@
+# ZukoIntel backend — production image
+#
+# Build context: repository root.
+#   docker build -f deploy/Dockerfile.backend -t zukointel-backend:latest .
+#
+# Multi-stage is avoided on purpose: the torch install is huge and
+# does not benefit from a slim runtime stage. One stage is simpler and
+# easier for a ministry's IT team to audit.
+
+FROM python:3.12-slim
+
+# System dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
+        libpq-dev \
+        curl \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install CPU torch first so ultralytics doesn't drag in the CUDA stack.
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir \
+        torch torchvision \
+        --index-url https://download.pytorch.org/whl/cpu
+
+WORKDIR /app
+
+# Python dependencies
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Application source
+COPY backend/ ./backend/
+COPY src/ ./src/
+COPY alembic/ ./alembic/
+COPY alembic.ini ./
+COPY scripts/ ./scripts/
+COPY data/ ./data/
+COPY missions/ ./missions/ 2>/dev/null || true
+
+# Runtime directories (expected to be mounted as volumes)
+RUN mkdir -p logs sandbox_outputs models
+
+EXPOSE 8001
+
+# Non-root
+RUN useradd -m -u 10001 zuko && chown -R zuko:zuko /app
+USER zuko
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+CMD ["uvicorn", "backend.main:app", "--host", "0.0.0.0", "--port", "8001"]

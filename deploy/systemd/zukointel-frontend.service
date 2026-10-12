@@ -1,0 +1,13 @@
+[Unit]
+Description=ZukoIntel Frontend (nginx)
+After=network.target zukointel-backend.service
+Wants=zukointel-backend.service
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/nginx -g "daemon off;" -c /opt/zukointel/deploy/nginx.conf
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

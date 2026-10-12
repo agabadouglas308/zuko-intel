@@ -1,0 +1,26 @@
+[Unit]
+Description=ZukoIntel Backend
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=zukointel
+Group=zukointel
+WorkingDirectory=/opt/zukointel
+EnvironmentFile=/opt/zukointel/.env
+ExecStart=/opt/zukointel/venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8001
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/zukointel/logs /opt/zukointel/sandbox_outputs
+
+[Install]
+WantedBy=multi-user.target
