@@ -1,0 +1,107 @@
+{
+    "id": "ug_default",
+    "version": "1.0",
+    "identity": {
+        "code": "ug",
+        "display_name": "Uganda",
+        "timezone": "Africa/Kampala",
+        "default_language": "en",
+        "regulator": "Ministry of Defence and Veteran Affairs",
+        "notes": "Default sovereign deployment pack for Ugandan defence and critical-infrastructure operators."
+    },
+    "policies": [
+        {
+            "name": "critical_infrastructure",
+            "display_name": "Critical Infrastructure",
+            "description": "Uganda default policy for protecting oil, power, and communications assets.",
+            "config": {
+                "name": "Critical Infrastructure",
+                "threat_to_tier": {
+                    "benign": 0,
+                    "unknown": 1,
+                    "suspicious": 3,
+                    "hostile": 5
+                },
+                "max_authorized_tier": 5,
+                "standing_authorized_up_to": 2,
+                "immutable_prohibitions": [
+                    "kinetic_intercept"
+                ]
+            }
+        },
+        {
+            "name": "border_security",
+            "display_name": "Border Security",
+            "description": "Uganda default policy for border patrol and cross-border surveillance.",
+            "config": {
+                "name": "Border Security",
+                "threat_to_tier": {
+                    "benign": 0,
+                    "unknown": 2,
+                    "suspicious": 3,
+                    "hostile": 5
+                },
+                "max_authorized_tier": 5,
+                "standing_authorized_up_to": 2,
+                "immutable_prohibitions": [
+                    "kinetic_intercept"
+                ]
+            }
+        },
+        {
+            "name": "conservation",
+            "display_name": "Conservation",
+            "description": "Uganda Wildlife Authority policy for anti-poaching patrols. Never escalates past warn.",
+            "config": {
+                "name": "Conservation",
+                "threat_to_tier": {
+                    "benign": 0,
+                    "unknown": 1,
+                    "suspicious": 3,
+                    "hostile": 5
+                },
+                "max_authorized_tier": 3,
+                "standing_authorized_up_to": 2,
+                "immutable_prohibitions": [
+                    "kinetic_intercept",
+                    "non_kinetic_intercept",
+                    "contain"
+                ]
+            }
+        },
+        {
+            "name": "sar",
+            "display_name": "Search and Rescue",
+            "description": "Uganda default SAR policy. Never escalates against people under any circumstance.",
+            "config": {
+                "name": "Search and Rescue",
+                "threat_to_tier": {
+                    "benign": 0,
+                    "unknown": 1,
+                    "suspicious": 1,
+                    "hostile": 1
+                },
+                "max_authorized_tier": 1,
+                "standing_authorized_up_to": 1,
+                "immutable_prohibitions": [
+                    "kinetic_intercept",
+                    "non_kinetic_intercept",
+                    "contain",
+                    "warn"
+                ]
+            }
+        }
+    ],
+    "mission_policy_overrides": {
+        "risk_thresholds": {
+            "high_duration_s": 180,
+            "high_airport_proximity_km": 3.0,
+            "low_max_tasks": 3
+        },
+        "approver_roles_by_risk": {
+            "low": ["admin", "approver"],
+            "medium": ["admin", "approver"],
+            "high": ["admin"]
+        }
+    }
+}

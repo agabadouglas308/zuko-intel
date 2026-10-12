@@ -25,6 +25,7 @@ const API_PREFIXES = [
   'tracks',
   'compliance',
   'system',
+  'nations',
 ]
 
 // Regex: /(auth|missions|...)/...

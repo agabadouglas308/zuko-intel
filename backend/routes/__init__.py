@@ -16,3 +16,4 @@ from . import fleet
 from . import tracks
 from . import compliance
 from . import system
+from . import nations
