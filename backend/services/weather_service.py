@@ -17,6 +17,7 @@ from typing import Dict, Optional
 import httpx
 
 from backend.services.geo_service import geo_service
+from src.system.airgap import airgap
 
 logger = logging.getLogger("weather.service")
 
@@ -42,6 +43,10 @@ class WeatherService:
         return wind_north, wind_east
 
     async def _fetch(self) -> Dict:
+        if airgap.enabled:
+            airgap.record_block("weather_service")
+            logger.info("air-gap: weather fetch blocked, returning fallback")
+            return self._fallback()
         lat, lng, _ = geo_service.get()
         url = (
             "https://api.open-meteo.com/v1/forecast"
@@ -81,7 +86,27 @@ class WeatherService:
         )
         return weather
 
+    def _fallback(self) -> Dict:
+        return {
+            "temperature_c": 20.0,
+            "humidity_pct": 50.0,
+            "wind_speed_mps": 0.0,
+            "wind_direction_deg": 0.0,
+            "wind_north_mps": 0.0,
+            "wind_east_mps": 0.0,
+            "visibility_m": 10000.0,
+            "source": "airgap_fallback",
+            "fetched_at": time.time(),
+        }
+
     async def get(self, force_refresh: bool = False) -> Dict:
+        if airgap.enabled and not self._weather:
+            # Prime with a fallback so the caller always gets a dict.
+            async with self._lock:
+                if not self._weather:
+                    self._weather = self._fallback()
+                    self._last_fetch = time.time()
+            return self._weather
         async with self._lock:
             now = time.time()
             if not force_refresh and self._weather and (now - self._last_fetch) < self.REFRESH_SECONDS:

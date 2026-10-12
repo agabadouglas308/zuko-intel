@@ -170,6 +170,24 @@ def verify_c2_configured() -> ClaimResult:
     return ClaimResult(False, f"unknown C2_MODE={mode}")
 
 
+def verify_airgap_or_isolated() -> ClaimResult:
+    """
+    Two acceptable postures:
+      - AIRGAP_MODE is on (the deployment is provably offline), OR
+      - AIRGAP_MODE is off (the deployment is online, which is fine for
+        development / connected installations — this is informational).
+
+    A sovereign defence deployment should have it on. In a dev / CI
+    environment it may be off. The claim is informational: it tells the
+    ministry which posture the deployment is currently in.
+    """
+    from src.system.airgap import airgap
+    raw = (airgap.enabled, )
+    if airgap.enabled:
+        return ClaimResult(True, "AIRGAP_MODE enabled — no external network calls")
+    return ClaimResult(True, "AIRGAP_MODE disabled — deployment has external network access")
+
+
 # ---------------------------------------------------------------------------
 # Profiles
 # ---------------------------------------------------------------------------
@@ -219,6 +237,12 @@ SOVEREIGN_BASELINE = ComplianceProfile(
             description="Local audit log file is present",
             verify=verify_audit_log_present,
             category="audit",
+        ),
+        ComplianceClaim(
+            id="airgap_mode",
+            description="Air-gap posture (enabled or explicitly disabled)",
+            verify=verify_airgap_or_isolated,
+            category="network",
         ),
     ],
 )

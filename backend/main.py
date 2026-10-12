@@ -6,7 +6,7 @@ from backend.middleware.security_headers import SecurityHeadersMiddleware
 from backend.services.endpoint_rate_limiter import endpoint_rate_limiter
 
 from backend.database import engine, Base
-from backend.routes import health, missions, sandbox, agent, auth, approval, simulation, missions_new, audit, perception, reaction_policy, reactive, decision_audit, policy, fleet, tracks, compliance
+from backend.routes import health, missions, sandbox, agent, auth, approval, simulation, missions_new, audit, perception, reaction_policy, reactive, decision_audit, policy, fleet, tracks, compliance, system
 from backend.config import settings
 
 # Import models so they are registered with Base
@@ -55,6 +55,18 @@ async def lifespan(app: FastAPI):
             print(f"           - {r['mission_id']} ({r['name']}): {r['reason']}", flush=True)
     except Exception as e:
         print(f"[startup] Mission recovery failed: {e}", flush=True)
+
+    # Read air-gap mode from environment (must be first — services read it)
+    try:
+        from src.system.airgap import airgap
+        airgap.read_env()
+        if airgap.enabled:
+            print("[startup] AIR-GAP MODE ENABLED — no external network calls will be attempted", flush=True)
+            print("[startup]   blocked services: weather, airspace, llm_advisor", flush=True)
+        else:
+            print("[startup] Air-gap mode: disabled", flush=True)
+    except Exception as e:
+        print(f"[startup] Air-gap configuration failed: {e}", flush=True)
 
     # Configure C2 integration from environment
     try:
@@ -206,6 +218,7 @@ app.include_router(policy.router, tags=["Policy"])
 app.include_router(fleet.router, tags=["Fleet"])
 app.include_router(tracks.router, tags=["Tracks"])
 app.include_router(compliance.router, tags=["Compliance"])
+app.include_router(system.router, tags=["System"])
 
 
 @app.get("/")

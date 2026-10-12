@@ -23,6 +23,7 @@ from typing import Dict, List, Optional, Tuple
 import httpx
 
 from backend.services.geo_service import geo_service
+from src.system.airgap import airgap
 
 logger = logging.getLogger("airspace.service")
 
@@ -88,6 +89,12 @@ class AirspaceService:
         return False
 
     async def _fetch_airports(self):
+        if airgap.enabled:
+            airgap.record_block("airspace_service")
+            logger.info("air-gap: airports fetch blocked, using cached / empty")
+            self._airports = self._airports or []
+            self._airports_loaded = True
+            return
         lat0, lng0, _ = geo_service.get()
         logger.info("Downloading airports CSV...")
 
@@ -148,6 +155,10 @@ class AirspaceService:
     # Live aircraft (OpenSky)
     # ------------------------------------------------------------------
     async def _fetch_aircraft(self):
+        if airgap.enabled:
+            airgap.record_block("airspace_service")
+            self._aircraft = []
+            return
         lat0, lng0, _ = geo_service.get()
         # Bounding box ~0.5 degrees around origin (roughly 55 km)
         d = 0.5

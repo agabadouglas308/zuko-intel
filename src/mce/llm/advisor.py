@@ -18,8 +18,14 @@ from groq import Groq
 
 class MissionAdvisor:
     def __init__(self):
+        from src.system.airgap import airgap
+        self._airgap = airgap
         self.client = Groq(api_key=os.getenv("GROQ_API_KEY"))
         self.model = os.getenv("GROQ_MODEL", "mixtral-8x7b-32768")
+
+    def is_available(self) -> bool:
+        """LLM is unavailable in air-gap mode — no external calls permitted."""
+        return not self._airgap.enabled
 
     # ------------------------------------------------------------------
     # 1. Natural language -> structured mission request
@@ -36,6 +42,15 @@ class MissionAdvisor:
               "confidence": float,
             }
         """
+        if self._airgap.enabled:
+            self._airgap.record_block("llm_advisor")
+            return {
+                "mission_type": "custom",
+                "parameters": {},
+                "reasoning": "air-gap: LLM interpretation disabled; falling back to custom mission type",
+                "confidence": 0.0,
+            }
+
         defaults = defaults or {}
 
         system_prompt = """
@@ -134,6 +149,13 @@ Return a JSON object with:
         """
         if not violations:
             return {"summary": "No violations.", "options": []}
+
+        if self._airgap.enabled:
+            self._airgap.record_block("llm_advisor")
+            return {
+                "summary": "air-gap: LLM mitigation suggestions disabled",
+                "options": [],
+            }
 
         system_prompt = """
 You are ZukoIntel's mission recovery advisor.
