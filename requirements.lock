@@ -47,6 +47,8 @@ msgpack==1.2.3
 networkx==3.6.1
 nodeenv==1.11.0
 numpy==2.5.3
+nvidia-ml-py==13.615.71
+opencv-python==5.0.0.93
 opencv-python-headless==4.14.0.94
 packageurl-python==0.17.6
 packaging==26.3
@@ -63,6 +65,7 @@ pre_commit==4.6.2
 psutil==7.2.2
 psycopg==3.3.5
 psycopg-binary==3.3.5
+psycopg2-binary==2.9.13
 py-serializable==2.1.0
 pyasn1==0.6.4
 pycparser==3.0
@@ -97,6 +100,7 @@ torchvision==0.29.1+cpu
 typing-inspection==0.4.4
 typing_extensions==4.16.0
 ultralytics==8.4.174
+ultralytics-platform==0.1.88
 ultralytics-thop==2.2.2
 urllib3==2.8.0
 uvicorn==0.52.4
