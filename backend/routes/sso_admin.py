@@ -13,6 +13,7 @@ from typing import Dict, List, Optional
 
 from backend.database import get_db
 from backend.models import User, SSOConfig, Tenant
+from backend.services.crypto import get_cipher, CipherError
 from backend.dependencies import require_role
 from backend.routes.auth import get_current_user
 
@@ -77,13 +78,18 @@ def create_config(
     if db.query(SSOConfig).filter(SSOConfig.email_domain == body.email_domain).first():
         raise HTTPException(400, "An SSO config for this email domain already exists")
 
+    try:
+        enc_secret = get_cipher().encrypt(body.client_secret)
+    except CipherError as e:
+        raise HTTPException(500, f"Secret encryption unavailable: {e}")
+
     c = SSOConfig(
         id=str(uuid.uuid4()),
         tenant_id=body.tenant_id,
         display_name=body.display_name,
         issuer=body.issuer,
         client_id=body.client_id,
-        client_secret=body.client_secret,
+        client_secret=enc_secret,
         redirect_uri=body.redirect_uri,
         email_domain=body.email_domain,
         default_role=body.default_role,

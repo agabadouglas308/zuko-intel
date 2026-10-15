@@ -302,6 +302,13 @@ async def sso_callback(
     if config is None or not config.active:
         raise HTTPException(400, "SSO config no longer active")
 
+    # Decrypt the IdP client secret (stored encrypted at rest).
+    try:
+        from backend.services.crypto import get_cipher, CipherError
+        client_secret = get_cipher().decrypt(config.client_secret)
+    except CipherError as e:
+        raise HTTPException(500, f"SSO config decryption failed: {e}")
+
     # Discovery
     try:
         doc = await oidc_service.discover(config.issuer)
@@ -313,7 +320,7 @@ async def sso_callback(
         tokens = await oidc_service.exchange_code(
             doc=doc,
             client_id=config.client_id,
-            client_secret=config.client_secret,
+            client_secret=client_secret,
             redirect_uri=config.redirect_uri,
             code=code,
         )

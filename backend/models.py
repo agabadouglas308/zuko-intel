@@ -53,7 +53,9 @@ class SSOConfig(Base):
     # <issuer>/.well-known/openid-configuration
     issuer = Column(String(255), nullable=False, unique=True, index=True)
     client_id = Column(String(255), nullable=False)
-    client_secret = Column(String(255), nullable=False)
+    # Encrypted at rest via backend.services.crypto. Storage format
+    # is versioned; see that module for details.
+    client_secret = Column(Text, nullable=False)
     # Where the IdP should redirect after auth. Must match the
     # IdP's allow-list exactly.
     redirect_uri = Column(String(255), nullable=False)
