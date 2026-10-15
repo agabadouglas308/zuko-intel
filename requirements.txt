@@ -31,6 +31,9 @@ alembic
 python-jose
 passlib
 
+# Envelope encryption for secrets at rest (AES-256-GCM)
+cryptography
+
 # LLM
 groq
 
