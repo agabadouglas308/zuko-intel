@@ -152,6 +152,31 @@ def check_airgap():
         record("airgap_state", f"{type(e).__name__}: {e}", False)
 
 
+def check_secret_key():
+    section("Secrets")
+    try:
+        from backend.config import (
+            settings,
+            _DEV_SECRET_DEFAULTS,
+            _MIN_PROD_SECRET_LEN,
+        )
+        key = settings.SECRET_KEY
+        weak = key in _DEV_SECRET_DEFAULTS
+        short = len(key) < _MIN_PROD_SECRET_LEN
+
+        if settings.DEBUG:
+            record(
+                "secret_key",
+                f"len={len(key)} weak={weak} (DEBUG=true, not enforced)",
+                True,
+            )
+        else:
+            ok = not weak and not short
+            record("secret_key", f"len={len(key)} weak={weak} short={short}", ok)
+    except Exception as e:
+        record("secret_key", f"{type(e).__name__}: {e}", False)
+
+
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
@@ -166,6 +191,7 @@ def main() -> int:
     check_auth()
     check_compliance()
     check_airgap()
+    check_secret_key()
 
     return report()
 

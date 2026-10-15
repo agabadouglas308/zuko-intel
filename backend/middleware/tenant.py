@@ -36,11 +36,13 @@ class TenantMiddleware(BaseHTTPMiddleware):
         if auth.lower().startswith("bearer "):
             token = auth[7:].strip()
             try:
-                import os
                 from jose import jwt
-                secret = os.getenv("SECRET_KEY", "dev-secret-key")
-                algorithm = os.getenv("ALGORITHM", "HS256")
-                claims = jwt.decode(token, secret, algorithms=[algorithm])
+                from backend.config import settings
+                claims = jwt.decode(
+                    token,
+                    settings.SECRET_KEY,
+                    algorithms=[settings.ALGORITHM],
+                )
                 ctx = context_from_claims(claims)
             except Exception:
                 # Auth failures are handled by the route dependency,

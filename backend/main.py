@@ -199,6 +199,10 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Refuse to start in production with dev-default secrets or wildcard CORS.
+# No-op when DEBUG=true.
+settings.validate_for_production()
+
 _origins = [o.strip() for o in settings.ALLOWED_ORIGINS.split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
