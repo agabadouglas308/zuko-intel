@@ -19,14 +19,40 @@ async def test_register_new_user(client):
     assert data["is_active"] is True
 
 
-async def test_register_duplicate_username_fails(client):
+async def test_register_duplicate_username_does_not_leak(client):
+    """
+    Registering the same username twice must not reveal that the
+    username is taken. Both requests return 200 with an identical
+    body shape; only one user is actually created.
+
+    See Tier 0.5 in SECURITY.md.
+    """
     username = f"dup_{uuid.uuid4().hex[:8]}"
     payload = {"username": username, "password": "Valid123", "role": "operator"}
+
     r1 = await client.post("/auth/register", json=payload)
     assert r1.status_code == 200
+    body1 = r1.json()
+
     r2 = await client.post("/auth/register", json=payload)
-    assert r2.status_code == 400
-    assert "already registered" in r2.json()["detail"].lower()
+    assert r2.status_code == 200, "duplicate must not reveal itself"
+    body2 = r2.json()
+
+    # Identical shape -> no enumeration oracle
+    assert body1 == body2
+    assert body1["username"] == username
+    assert body1["role"] == "operator"
+    assert body1["is_active"] is True
+
+    # Only ONE user was actually created
+    from backend.database import SessionLocal
+    from backend.models import User
+    db = SessionLocal()
+    try:
+        count = db.query(User).filter(User.username == username).count()
+        assert count == 1, f"expected 1 user, found {count}"
+    finally:
+        db.close()
 
 
 async def test_login_returns_token(client, admin_token):
