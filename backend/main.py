@@ -15,59 +15,95 @@ from backend.services.simulation_service import simulation_manager
 from backend.services.recovery_service import recovery_service
 from backend.services.perception_watcher import perception_watcher
 from backend.services.mavlink_service import mavlink_service
+from sqlalchemy.exc import OperationalError as _OperationalError
+
+
+async def _with_db_retry(name, fn, attempts=5, initial_delay=1.0, cap=10.0):
+    """
+    Run `fn()` in a worker thread, retrying with exponential backoff if
+    the database is unreachable. Returns fn()'s value on success, or
+    None if every attempt failed with OperationalError. Never raises
+    OperationalError. Never blocks the event loop.
+    """
+    delay = initial_delay
+    for i in range(1, attempts + 1):
+        try:
+            return await asyncio.to_thread(fn)
+        except _OperationalError as e:
+            if i == attempts:
+                print(
+                    f"[startup] {name}: DB unreachable after {attempts} attempts "
+                    f"\u2014 continuing without it",
+                    flush=True,
+                )
+                return None
+            print(
+                f"[startup] {name}: DB unreachable (attempt {i}/{attempts}) "
+                f"\u2014 retrying in {delay:.0f}s",
+                flush=True,
+            )
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, cap)
+    return None
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Startup: rehydrate vehicles from DB before launching the tick loop
-    try:
-        count = simulation_manager.load_from_db()
+async def lifespan(app: FastAPI):    # Startup: rehydrate vehicles from DB. Retry briefly with backoff if
+    # the DB is still coming up. Continue without it if it never responds;
+    # background loops fail-soft and recover automatically.
+    count = await _with_db_retry(
+        "Vehicle rehydration", simulation_manager.load_from_db,
+    )
+    if count is not None:
         print(f"[startup] Rehydrated {count} vehicles from DB", flush=True)
-    except Exception as e:
-        print(f"[startup] Vehicle rehydration failed: {e}", flush=True)
 
-    # Startup: rehydrate fleets from DB
-    try:
+    def _load_fleets():
         from backend.services.fleet_service import fleet_service
-        fleet_count = fleet_service.load_all()
-        print(f"[startup] Rehydrated {fleet_count} fleets from DB", flush=True)
-    except Exception as e:
-        print(f"[startup] Fleet rehydration failed: {e}", flush=True)
+        return fleet_service.load_all()
 
-    # Startup: seed built-in policies (idempotent)
-    try:
+    fleet_count = await _with_db_retry("Fleet rehydration", _load_fleets)
+    if fleet_count is not None:
+        print(f"[startup] Rehydrated {fleet_count} fleets from DB", flush=True)
+
+    def _seed_policies():
         from backend.services.policy_service import policy_service
         from backend.database import SessionLocal
         db = SessionLocal()
         try:
-            created = policy_service.seed_from_defaults(db)
-            print(f"[startup] Seeded {created} new policies", flush=True)
+            return policy_service.seed_from_defaults(db)
         finally:
             db.close()
-    except Exception as e:
-        print(f"[startup] Policy seeding failed: {e}", flush=True)
 
-    # Startup: recover orphaned missions left behind by a prior crash
-    try:
-        recovered = recovery_service.recover_orphaned_missions()
+    created = await _with_db_retry("Policy seeding", _seed_policies)
+    if created is not None:
+        print(f"[startup] Seeded {created} new policies", flush=True)
+
+    recovered = await _with_db_retry(
+        "Mission recovery", recovery_service.recover_orphaned_missions,
+    )
+    if recovered is not None:
         print(f"[startup] Recovered {len(recovered)} orphaned missions", flush=True)
         for r in recovered:
-            print(f"           - {r['mission_id']} ({r['name']}): {r['reason']}", flush=True)
-    except Exception as e:
-        print(f"[startup] Mission recovery failed: {e}", flush=True)
+            print(
+                f"           - {r['mission_id']} ({r['name']}): {r['reason']}",
+                flush=True,
+            )
 
-    # Phase 12.2 — ensure the default tenant exists and backfill users
-    try:
+    def _bootstrap_tenant():
         from backend.services.tenant_service import tenant_service
         from backend.database import SessionLocal
         db = SessionLocal()
         try:
-            default_t = tenant_service.ensure_default(db)
-            print(f"[startup] Default tenant: {default_t.code} ({default_t.display_name})", flush=True)
+            return tenant_service.ensure_default(db)
         finally:
             db.close()
-    except Exception as e:
-        print(f"[startup] Tenant bootstrap failed: {e}", flush=True)
+
+    default_t = await _with_db_retry("Tenant bootstrap", _bootstrap_tenant)
+    if default_t is not None:
+        print(
+            f"[startup] Default tenant: {default_t.code} ({default_t.display_name})",
+            flush=True,
+        )
 
     # Read air-gap mode from environment (must be first — services read it)
     try:

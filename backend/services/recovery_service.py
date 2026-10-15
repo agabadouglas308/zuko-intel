@@ -14,6 +14,8 @@ from datetime import datetime, timedelta
 from typing import List, Dict
 from src.util.time import utcnow
 
+from sqlalchemy.exc import OperationalError
+
 logger = logging.getLogger("recovery.service")
 
 # A running mission is expected to heartbeat at least this often.
@@ -97,6 +99,12 @@ class RecoveryService:
             else:
                 logger.info("No orphaned missions found")
 
+        except OperationalError:
+            # DB is unreachable. Do not log a traceback — the startup
+            # wrapper in main.py will retry and log the final failure.
+            # Re-raise so the caller can decide what to do.
+            db.rollback()
+            raise
         except Exception:
             logger.exception("Mission recovery failed")
             db.rollback()

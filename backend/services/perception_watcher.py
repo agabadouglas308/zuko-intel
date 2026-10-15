@@ -68,12 +68,21 @@ class PerceptionWatcher:
     # Loop
     # ------------------------------------------------------------------
     async def _loop(self):
+        from sqlalchemy.exc import OperationalError
+        from backend.services.db_watchdog import (
+            db_watchdog, DB_DOWN_BACKOFF_SECONDS,
+        )
         while self._running:
             try:
                 await self._tick()
+                db_watchdog.note_success()
+                await asyncio.sleep(WATCH_INTERVAL_SECONDS)
+            except OperationalError as e:
+                db_watchdog.note_failure(e)
+                await asyncio.sleep(DB_DOWN_BACKOFF_SECONDS)
             except Exception:
                 logger.exception("Perception watcher tick failed")
-            await asyncio.sleep(WATCH_INTERVAL_SECONDS)
+                await asyncio.sleep(WATCH_INTERVAL_SECONDS)
 
     async def _tick(self):
         db = SessionLocal()
