@@ -1,0 +1,91 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "requirements.txt"
+      - "requirements.lock"
+      - ".github/workflows/security.yml"
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+jobs:
+  pip-audit:
+    name: Dependency CVE scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pip-audit
+        run: |
+          python -m pip install --upgrade pip
+          pip install pip-audit
+
+      - name: Verify lock is present
+        run: |
+          test -f requirements.lock || {
+            echo "::error::requirements.lock missing — regenerate it and commit."
+            exit 1
+          }
+
+      - name: Scan requirements.lock (excluding torch/torchvision)
+        run: |
+          # torch and torchvision are excluded:
+          #   - installed from https://download.pytorch.org/whl/cpu
+          #   - the +cpu local version suffix is not on PyPI
+          #   - pip-audit can only audit packages that resolve to PyPI
+          #   - these are build-time deps, not ZukoIntel runtime components
+          FILTERED=$(mktemp)
+          grep -vE '^(torch|torchvision)(==|@|$)' requirements.lock > "$FILTERED"
+
+          pip-audit -r "$FILTERED" --strict --desc on
+
+  pip-lock-consistency:
+    name: requirements.lock matches requirements.txt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install CPU-only torch (mirrors requirements.txt header)
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch torchvision \
+            --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Install from requirements.txt
+        run: pip install -r requirements.txt
+
+      - name: Verify lock is not stale
+        run: |
+          pip freeze --exclude-editable \
+            | grep -vE "^-e |^#|^$" \
+            | sort > /tmp/expected.txt
+
+          grep -vE "^#|^$" requirements.lock | sort > /tmp/actual.txt
+
+          if ! diff -q /tmp/expected.txt /tmp/actual.txt >/dev/null; then
+            echo "::error::requirements.lock is out of date."
+            echo "Regenerate locally:"
+            echo "  source venv312/bin/activate"
+            echo "  pip install -r requirements.txt"
+            echo "  pip freeze --exclude-editable > requirements.lock"
+            echo
+            echo "--- diff (expected | committed) ---"
+            diff /tmp/expected.txt /tmp/actual.txt || true
+            exit 1
+          fi
+          echo "Lock is in sync."

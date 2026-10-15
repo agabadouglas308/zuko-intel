@@ -1,0 +1,69 @@
+# Dependabot configuration for ZukoIntel.
+#
+# Opens weekly PRs for:
+#   - pip dependencies (requirements.txt + requirements.lock)
+#   - GitHub Actions versions
+#
+# Patch and minor updates are grouped into one PR per ecosystem to keep
+# review load manageable. Major updates stay separate so they get
+# individual attention.
+#
+# Security advisories are opened immediately regardless of schedule.
+
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Africa/Kampala"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "security"
+    commit-message:
+      prefix: "chore(deps)"
+      include: "scope"
+    groups:
+      pip-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      # Torch is installed from a specific CPU-only index; do not let
+      # Dependabot bump it (it would pull the CUDA stack).
+      - dependency-name: "torch"
+      - dependency-name: "torchvision"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 3
+    labels:
+      - "dependencies"
+      - "ci"
+    commit-message:
+      prefix: "chore(ci)"
+
+  - package-ecosystem: "npm"
+    directory: "/frontend"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "frontend"
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      npm-minor-patch:
+        applies-to: version-updates
+        update-types:
+          - "minor"
+          - "patch"
