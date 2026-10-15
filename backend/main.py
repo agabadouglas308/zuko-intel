@@ -140,12 +140,25 @@ async def lifespan(app: FastAPI):    # Startup: rehydrate vehicles from DB. Retr
     except Exception as e:
         print(f"[startup] Track maintenance failed to start: {e}", flush=True)
 
+    # Endpoint rate limiter: load persisted buckets, start flush task
+    try:
+        from backend.services.endpoint_rate_limiter import endpoint_rate_limiter
+        await endpoint_rate_limiter.load_from_db()
+        await endpoint_rate_limiter.start_flush_loop()
+    except Exception as e:
+        print(f"[startup] Endpoint rate limiter setup failed: {e}", flush=True)
+
     # Launch the simulation tick loop
     task = asyncio.create_task(simulation_manager.start_loop(tick_interval=0.1))
     try:
         yield
     finally:
         # Shutdown
+        try:
+            from backend.services.endpoint_rate_limiter import endpoint_rate_limiter
+            await endpoint_rate_limiter.stop_flush_loop()
+        except Exception:
+            pass
         await perception_watcher.stop()
         try:
             from backend.services.track_maintenance import track_maintenance

@@ -1,6 +1,6 @@
 from datetime import datetime
 import uuid
-from sqlalchemy import Column, String, Integer, Float, JSON, DateTime, Enum, Text, Enum as SQLEnum
+from sqlalchemy import Column, String, Integer, Float, JSON, DateTime, Enum, Text, Enum as SQLEnum, UniqueConstraint
 from sqlalchemy.sql import func
 import enum
 
@@ -540,3 +540,34 @@ class TrackModel(Base):
     track_metadata = Column("metadata", JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+
+class RateLimitState(Base):
+    """
+    Persistent rate-limiter state.
+
+    One row per (kind, key). The `data` JSON payload is opaque to the
+    DB — its shape is interpreted by the limiter class for `kind`.
+
+    kinds:
+        "login_lockout"     — key = "username:client_ip"
+                              data = {"failures": [...], "locked_until": ts|null}
+        "endpoint_bucket"   — key = "username|category"
+                              data = {"tokens": float, "last_refill": ts}
+
+    `expires_at` lets a cleanup pass prune stale rows. Readers ignore
+    the field; writers bump it forward on each state change.
+    """
+    __tablename__ = "rate_limit_state"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    kind = Column(String(32), nullable=False, index=True)
+    key = Column(String(255), nullable=False, index=True)
+    data = Column(JSON, nullable=False, default=dict)
+    expires_at = Column(DateTime(timezone=True), nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("kind", "key", name="uq_rate_limit_kind_key"),
+    )

@@ -84,11 +84,21 @@ def _ensure_schema():
 # ---------------------------------------------------------------------------
 @pytest.fixture(autouse=True)
 def reset_singletons():
-    # Reset login limiter
+    # Reset login limiter (memory + DB)
     try:
         from backend.services.auth_rate_limiter import login_limiter
-        login_limiter._failures.clear()
-        login_limiter._locked_until.clear()
+        login_limiter.reset_all()
+    except Exception:
+        try:
+            login_limiter._failures.clear()
+            login_limiter._locked_until.clear()
+        except Exception:
+            pass
+
+    # Reset endpoint limiter memory
+    try:
+        from backend.services.endpoint_rate_limiter import endpoint_rate_limiter
+        endpoint_rate_limiter.reset_all()
     except Exception:
         pass
 
