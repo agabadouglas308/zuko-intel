@@ -14,6 +14,7 @@ from backend.services.ws_ticket_service import ws_ticket_service
 from backend.services.auth_rate_limiter import login_limiter
 from backend.models import User, SSOConfig, Tenant
 from backend.services.sso_service import sso_service, SSOServiceError
+from src.governance.audit_logger import AuditLogger
 from src.sso import oidc_service, state_store, OIDCError
 from src.util.time import utcnow
 
@@ -107,10 +108,23 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
 
 @router.post("/auth/register", response_model=UserOut)
 def register(user_data: UserCreate, db: Session = Depends(get_db)):
+    # Validate the password shape regardless of whether the username
+    # already exists. This keeps the response timing roughly constant.
     validate_password_strength(user_data.password)
+
     existing = get_user(db, user_data.username)
     if existing:
-        raise HTTPException(status_code=400, detail="Username already registered")
+        # Do NOT reveal that the username is taken. Log internally and
+        # return the same shape a successful registration returns.
+        AuditLogger.log("AUTH_REGISTER_DUPLICATE_USERNAME", {
+            "username": user_data.username,
+        })
+        return UserOut(
+            username=user_data.username,
+            role=user_data.role,
+            is_active=True,
+        )
+
     hashed = get_password_hash(user_data.password)
     new_user = User(
         id=str(uuid.uuid4()),
@@ -122,7 +136,17 @@ def register(user_data: UserCreate, db: Session = Depends(get_db)):
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
-    return UserOut(username=new_user.username, role=new_user.role, is_active=bool(new_user.is_active))
+
+    AuditLogger.log("AUTH_REGISTER_NEW_USER", {
+        "username": new_user.username,
+        "role": new_user.role,
+    })
+
+    return UserOut(
+        username=new_user.username,
+        role=new_user.role,
+        is_active=bool(new_user.is_active),
+    )
 
 @router.post("/auth/login", response_model=Token)
 def login(form_data: OAuth2PasswordRequestForm = Depends(),
