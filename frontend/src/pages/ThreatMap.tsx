@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import axios from '../api'
+import { cartoAttribution, cartoDarkTileUrl } from '../mapConfig'
 
 interface Track {
   id: string
@@ -47,9 +48,8 @@ export default function ThreatMap() {
       center: [51.5074, -0.1278],
       zoom: 14,
     })
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-      attribution: '&copy; CARTO &copy; OpenStreetMap',
-      subdomains: ['a', 'b', 'c', 'd'],
+    L.tileLayer(cartoDarkTileUrl, {
+      attribution: cartoAttribution,
     }).addTo(map)
     mapRef.current = map
     setMapReady(true)

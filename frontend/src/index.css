@@ -7,3 +7,95 @@ html, body, #root {
   color: #e2e8f0;
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
+
+* {
+  scrollbar-color: #35516a #0a1725;
+  scrollbar-width: thin;
+}
+
+*::-webkit-scrollbar {
+  height: 10px;
+  width: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: #0a1725;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #35516a;
+  border: 2px solid #0a1725;
+  border-radius: 8px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #52718c;
+}
+
+@media (forced-colors: active) {
+  * {
+    scrollbar-color: auto;
+  }
+}
+
+@media (max-width: 760px) {
+  .app-shell {
+    flex-direction: column !important;
+    height: auto;
+    min-height: 100dvh;
+  }
+
+  .app-sidebar {
+    border-bottom: 1px solid #1e293b;
+    border-right: 0;
+    flex: 0 0 auto;
+    width: 100%;
+  }
+
+  .app-sidebar > div:first-child {
+    padding: 0.75rem 1rem;
+  }
+
+  .app-nav {
+    display: flex;
+    gap: 0.2rem;
+    overflow-x: auto;
+    padding: 0.25rem 0.5rem 0.5rem;
+  }
+
+  .app-nav-link {
+    flex: 0 0 auto;
+    margin-bottom: 0;
+    white-space: nowrap;
+  }
+
+  .app-sidebar > div:last-child {
+    align-items: center;
+    border-top: 1px solid #1e293b;
+    display: flex;
+    gap: 0.75rem;
+    justify-content: space-between;
+    padding: 0.4rem 0.8rem;
+  }
+
+  .app-sidebar > div:last-child > div:last-child {
+    align-items: center;
+    display: flex;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+
+  .app-sidebar > div:last-child > div:last-child > div:nth-child(2) {
+    margin: 0;
+  }
+
+  .app-sidebar > div:last-child button {
+    white-space: nowrap;
+  }
+
+  .app-main {
+    min-width: 0;
+    overflow: visible;
+    padding: 1rem;
+  }
+}

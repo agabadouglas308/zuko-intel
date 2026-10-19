@@ -4,6 +4,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import iconUrl from 'leaflet/dist/images/marker-icon.png'
 import iconShadow from 'leaflet/dist/images/marker-shadow.png'
+import { cartoAttribution, cartoDarkTileUrl } from '../mapConfig'
 
 const DefaultIcon = L.icon({
   iconUrl,
@@ -149,10 +150,9 @@ export default function Vehicles() {
       center: [origin.lat, origin.lng],
       zoom: 15,
     })
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
+    L.tileLayer(cartoDarkTileUrl, {
+      attribution: cartoAttribution,
       maxZoom: 19,
-      subdomains: 'abcd',
     }).addTo(map)
     L.circle([origin.lat, origin.lng], {
       radius: 500, color: '#10b981', fillOpacity: 0.05, weight: 1,

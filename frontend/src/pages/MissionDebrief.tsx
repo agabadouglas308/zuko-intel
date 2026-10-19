@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom'
 import axios from '../api'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
+import { cartoAttribution, cartoDarkTileUrl } from '../mapConfig'
 
 interface ReplayEvent {
   timestamp: string | null
@@ -108,10 +109,9 @@ export default function MissionDebrief() {
       center,
       zoom: 15,
     })
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
+    L.tileLayer(cartoDarkTileUrl, {
+      attribution: cartoAttribution,
       maxZoom: 19,
-      subdomains: 'abcd',
     }).addTo(map)
 
     // Full path polyline (light grey — shows where the mission went)

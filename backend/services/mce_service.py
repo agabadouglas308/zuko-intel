@@ -266,8 +266,17 @@ class MCEService:
                 elif result is False:
                     failed_vehicles.append(vid)
 
-            # Second round: reassign pending tasks from failed vehicles to healthy ones
-            if failed_vehicles and not self._aborted.get(mission_id):
+            # Only attempt reassignment when another assigned vehicle could
+            # take over. A single-vehicle mission has no reassignment path,
+            # so reporting it as "unavailable" adds noise without recovery.
+            has_alternate_vehicle = any(
+                vehicle_id not in failed_vehicles for vehicle_id in vehicle_ids
+            )
+            if (
+                failed_vehicles
+                and has_alternate_vehicle
+                and not self._aborted.get(mission_id)
+            ):
                 reassigned = await self._reassign_pending(
                     db, mission, failed_vehicles, constraints, token
                 )
@@ -339,6 +348,89 @@ class MCEService:
     # ------------------------------------------------------------------
     # Fail-safe evaluation
     # ------------------------------------------------------------------
+    async def _reassign_pending(
+        self,
+        db: Session,
+        mission: Mission,
+        failed_vehicles: List[str],
+        constraints: Dict[str, Any],
+        token: str,
+    ) -> bool:
+        """Retry unfinished mission tasks on an assigned healthy vehicle.
+
+        Task-to-vehicle assignments are held in memory during the first
+        execution round, so recovery rebuilds the unfinished task list from
+        the mission plan and persisted task states. Completed tasks are never
+        replayed.
+        """
+        from backend.services.simulation_service import simulation_manager
+
+        failed = set(failed_vehicles)
+        persisted = {
+            task.order_index: task
+            for task in db.query(MissionTask)
+            .filter(MissionTask.mission_id == mission.id)
+            .all()
+        }
+        unfinished = []
+        for task_def in sorted(mission.plan or [], key=lambda task: task.get("order_index", 0)):
+            task_row = persisted.get(task_def.get("order_index"))
+            if task_row is None or task_row.state in (
+                TaskState.PENDING, TaskState.READY, TaskState.RUNNING, TaskState.FAILED,
+            ):
+                unfinished.append(task_def)
+
+        if not unfinished:
+            return True
+
+        candidates = []
+        unavailable = []
+        for vehicle_id in mission.assigned_vehicles or []:
+            if vehicle_id in failed:
+                unavailable.append({"vehicle_id": vehicle_id, "reason": "sub-plan failed"})
+                continue
+            vehicle = simulation_manager.get_vehicle(vehicle_id)
+            if not vehicle:
+                unavailable.append({"vehicle_id": vehicle_id, "reason": "vehicle unavailable"})
+                continue
+            if vehicle.status == "failed":
+                unavailable.append({"vehicle_id": vehicle_id, "reason": "vehicle status is failed"})
+                continue
+            if vehicle.battery < 15.0:
+                unavailable.append({"vehicle_id": vehicle_id, "reason": "battery below 15% reserve"})
+                continue
+            candidates.append(vehicle_id)
+
+        if not candidates:
+            self._log_event(db, mission.id, "task_reassignment_unavailable", "system", {
+                "failed_vehicles": sorted(failed),
+                "assigned_vehicles": mission.assigned_vehicles or [],
+                "unavailable_vehicles": unavailable,
+                "unfinished_task_order_indices": [
+                    task.get("order_index") for task in unfinished
+                ],
+                "reason": "No healthy assigned vehicle is available for unfinished tasks",
+            })
+            return False
+
+        for vehicle_id in candidates:
+            self._log_event(db, mission.id, "tasks_reassigned", "system", {
+                "failed_vehicles": sorted(failed),
+                "vehicle_id": vehicle_id,
+                "task_order_indices": [task.get("order_index") for task in unfinished],
+            })
+            try:
+                if await self._run_vehicle_plan(
+                    db, mission, vehicle_id, unfinished, constraints, token,
+                ):
+                    return True
+            except Exception:
+                logger.exception(
+                    "Failed to reassign mission %s tasks to vehicle %s",
+                    mission.id, vehicle_id,
+                )
+        return False
+
     async def _check_failsafe(
         self,
         db: Session,
