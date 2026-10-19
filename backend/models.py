@@ -122,6 +122,8 @@ class AuditLog(Base):
     mission_id = Column(String(8), nullable=True)
     details = Column(JSON, nullable=True)
     user_id = Column(String(255), nullable=True)
+    prev_hash = Column(String(64), nullable=True)
+    entry_hash = Column(String(64), nullable=True, index=True)
 
 class User(Base):
     __tablename__ = "users"
