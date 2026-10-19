@@ -392,3 +392,18 @@ Never expose .env to the frontend or to any external service.
 - GitHub Issues: https://github.com/agabadouglas308/zuko-intel/issues
 - Check the audit log for forensic details: logs/audit.jsonl
 - For protocol-level debugging: enable DEBUG=true in .env and restart
+
+
+## TLS Certificates
+
+ZukoIntel enforces HTTPS (TLS 1.2+) for all traffic. In production, the `deploy/certs/` folder must contain `server.crt` and `server.key` matching the deployment's domain name.
+
+### Provisioning (Production)
+For a sovereign or defense deployment, obtain the certificates from your government's internal Certificate Authority (CA).
+Place them in `deploy/certs/server.crt` and `deploy/certs/server.key`.
+
+### Local Development
+If you are just testing the production deploy stack locally, generate a self-signed certificate:
+`./scripts/generate_dev_certs.sh`
+
+Note: Browsers will display a "Not Secure" or "Potential Security Risk" warning for self-signed certificates. This is expected.

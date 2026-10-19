@@ -97,3 +97,6 @@ deploy/.env
 # Patch-session review dumps (zuko_*.txt)
 zuko_*.txt
 *.bak_sso*
+
+# TLS Certificates (generated locally, never commit)
+deploy/certs/
