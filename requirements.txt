@@ -64,7 +64,7 @@ pymavlink
 #
 # Or install ultralytics with --no-deps and install its runtime deps
 # manually (see the list below).
-opencv-python-headless>=4.9,<5.0  # 5.x removed CascadeClassifier/HOGDescriptor
+opencv-python-headless>=5.0.0.93,<6.0  # 5.x removed CascadeClassifier/HOGDescriptor
 ultralytics
 matplotlib
 pillow
