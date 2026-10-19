@@ -573,3 +573,15 @@ class RateLimitState(Base):
     __table_args__ = (
         UniqueConstraint("kind", "key", name="uq_rate_limit_kind_key"),
     )
+
+class RevokedToken(Base):
+    """
+    Tracks JWTs that have been explicitly revoked (e.g., via /auth/logout).
+    Entries can be safely purged once their `expires_at` timestamp has passed.
+    """
+    __tablename__ = "revoked_tokens"
+
+    id = Column(Integer, primary_key=True, index=True)
+    jti = Column(String(36), unique=True, nullable=False, index=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    revoked_at = Column(DateTime(timezone=True), server_default=func.now())

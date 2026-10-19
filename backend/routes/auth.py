@@ -12,7 +12,8 @@ import os
 from backend.database import get_db
 from backend.services.ws_ticket_service import ws_ticket_service
 from backend.services.auth_rate_limiter import login_limiter
-from backend.models import User, SSOConfig, Tenant
+from backend.models import User, SSOConfig, Tenant, RevokedToken
+from src.util.time import utcnow
 from backend.services.sso_service import sso_service, SSOServiceError
 from src.governance.audit_logger import AuditLogger
 from src.sso import oidc_service, state_store, OIDCError
@@ -94,8 +95,17 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
     try:
         payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
         username: str = payload.get("sub")
+        jti: str = payload.get("jti")
+
         if username is None:
             raise credentials_exception
+
+        # Check if the token has been revoked (only if jti is present)
+        if jti:
+            revoked = db.query(RevokedToken).filter(RevokedToken.jti == jti).first()
+            if revoked:
+                raise credentials_exception
+
         token_data = TokenData(username=username)
     except JWTError:
         raise credentials_exception
@@ -402,3 +412,35 @@ async def sso_callback(
     frontend_base = _s.ALLOWED_ORIGINS.split(",")[0].strip() or "http://localhost:5173"
     qs = urlencode({"token": access_token, "provider": config.display_name})
     return RedirectResponse(f"{frontend_base}/sso/callback?{qs}", status_code=302)
+
+class LogoutResponse(BaseModel):
+    message: str
+
+@router.post("/auth/logout", response_model=LogoutResponse)
+def logout(
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+):
+    """
+    Revoke the current JWT by adding its unique ID (jti) to the blocklist.
+    """
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        jti = payload.get("jti")
+        exp = payload.get("exp")
+
+        if jti and exp:
+            expires_at = datetime.utcfromtimestamp(exp)
+
+            # Add to blocklist if not already there
+            existing = db.query(RevokedToken).filter(RevokedToken.jti == jti).first()
+            if not existing:
+                revoked = RevokedToken(jti=jti, expires_at=expires_at)
+                db.add(revoked)
+                db.commit()
+
+    except JWTError:
+        # If the token is invalid, it's already useless. Just return.
+        pass
+
+    return {"message": "Logged out"}
