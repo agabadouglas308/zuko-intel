@@ -34,7 +34,7 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          pip install -r requirements.txt
+          pip install -r requirements.txt -c requirements.lock
           pip install pytest pytest-asyncio httpx
 
       - name: Report OpenCV version (informational only)
@@ -59,6 +59,7 @@ jobs:
         env:
           DATABASE_URL: sqlite:////tmp/zuko_ci.db
           SECRET_KEY: ci-test-secret-do-not-use
+          DEBUG: "true"
           GROQ_API_KEY: ci-dummy-key
           SKIP_SCHEMA_CHECK: "1"
         run: |

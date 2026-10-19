@@ -45,12 +45,12 @@ async def test_create_mission_returns_policy(client, admin_headers):
     assert body["approval_request_id"]
 
 
-async def test_approve_mission_transitions_state(client, admin_headers):
+async def test_approve_mission_transitions_state(client, admin_headers, second_admin_headers):
     vid = await _make_vehicle(client, admin_headers)
     r = await _make_mission(client, admin_headers, vid)
     mid = r.json()["id"]
 
-    r = await client.post(f"/missions/{mid}/approve", headers=admin_headers)
+    r = await client.post(f"/missions/{mid}/approve", headers=second_admin_headers)
     assert r.status_code == 200
     assert r.json()["state"] == "approved"
 
@@ -67,7 +67,7 @@ async def test_approve_mission_transitions_state(client, admin_headers):
         db.close()
 
 
-async def test_deny_mission_transitions_to_aborted(client, admin_headers):
+async def test_deny_mission_transitions_to_aborted(client, admin_headers, second_admin_headers):
     vid = await _make_vehicle(client, admin_headers)
     r = await _make_mission(client, admin_headers, vid)
     mid = r.json()["id"]
@@ -75,7 +75,7 @@ async def test_deny_mission_transitions_to_aborted(client, admin_headers):
     r = await client.post(
         f"/missions/{mid}/deny",
         json={"reason": "Weather too rough"},
-        headers=admin_headers,
+        headers=second_admin_headers,
     )
     assert r.status_code == 200
     assert r.json()["state"] == "aborted"
@@ -85,19 +85,19 @@ async def test_deny_mission_transitions_to_aborted(client, admin_headers):
     assert "denied" in (r.json().get("error_message") or "").lower()
 
 
-async def test_approve_twice_fails(client, admin_headers):
+async def test_approve_twice_fails(client, admin_headers, second_admin_headers):
     vid = await _make_vehicle(client, admin_headers)
     r = await _make_mission(client, admin_headers, vid)
     mid = r.json()["id"]
 
-    r1 = await client.post(f"/missions/{mid}/approve", headers=admin_headers)
+    r1 = await client.post(f"/missions/{mid}/approve", headers=second_admin_headers)
     assert r1.status_code == 200
 
-    r2 = await client.post(f"/missions/{mid}/approve", headers=admin_headers)
+    r2 = await client.post(f"/missions/{mid}/approve", headers=second_admin_headers)
     assert r2.status_code == 400
 
 
-async def test_abort_terminal_mission_fails(client, admin_headers):
+async def test_abort_terminal_mission_fails(client, admin_headers, second_admin_headers):
     vid = await _make_vehicle(client, admin_headers)
     r = await _make_mission(client, admin_headers, vid)
     mid = r.json()["id"]
@@ -106,7 +106,7 @@ async def test_abort_terminal_mission_fails(client, admin_headers):
     r = await client.post(
         f"/missions/{mid}/deny",
         json={"reason": "x"},
-        headers=admin_headers,
+        headers=second_admin_headers,
     )
     assert r.status_code == 200
     assert r.json()["state"] == "aborted"

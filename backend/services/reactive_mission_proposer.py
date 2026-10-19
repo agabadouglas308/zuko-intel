@@ -289,6 +289,7 @@ class ReactiveMissionProposer:
             constraints=constraints,
             assigned_vehicles=[default_vehicle_id],
             created_by=(current_user.username if current_user else "system"),
+            tenant_id=(current_user.tenant_id if current_user else None),
         )
         db.add(mission)
         db.commit()

@@ -35,6 +35,11 @@ services:
     image: zukointel-backend:latest
     container_name: zukointel-backend
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
     depends_on:
       zukointel-postgres:
         condition: service_healthy

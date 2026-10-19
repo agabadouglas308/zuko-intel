@@ -24,7 +24,8 @@ class Settings:
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "15"))
     APP_NAME: str = os.getenv("APP_NAME", "ZukoIntel")
     APP_VERSION: str = os.getenv("APP_VERSION", "0.32.0")
-    DEBUG: bool = os.getenv("DEBUG", "true").lower() == "true"
+    DEBUG: bool = os.getenv("DEBUG", "false").lower() == "true"
+    SANDBOX_ENABLED: bool = os.getenv("SANDBOX_ENABLED", "false").lower() in ("1", "true", "yes")
 
     # Simulation geographic origin
     SIM_ORIGIN_LAT: float = float(os.getenv("SIM_ORIGIN_LAT", "51.5074"))
@@ -65,6 +66,38 @@ class Settings:
             problems.append(
                 "ALLOWED_ORIGINS contains a wildcard. Set explicit origins."
             )
+        insecure_origins = [
+            origin.strip() for origin in self.ALLOWED_ORIGINS.split(",")
+            if origin.strip().startswith("http://")
+            and "localhost" not in origin.strip()
+            and "127.0.0.1" not in origin.strip()
+        ]
+        if insecure_origins:
+            problems.append("Non-local ALLOWED_ORIGINS must use HTTPS.")
+
+        kek = os.getenv("ZUKO_KEK", "")
+        if not kek:
+            problems.append("ZUKO_KEK is required in production for stored MFA/SSO secrets.")
+        else:
+            import base64
+            try:
+                if len(base64.b64decode(kek, validate=True)) != 32:
+                    raise ValueError("wrong decoded key length")
+            except Exception:
+                problems.append("ZUKO_KEK must be valid base64 encoding of exactly 32 bytes.")
+
+        if (
+            os.getenv("AIRGAP_MODE", "0").lower() not in ("1", "true", "yes")
+            and os.getenv("ALLOW_EXTERNAL_INTEGRATIONS", "false").lower()
+            not in ("1", "true", "yes")
+        ):
+            problems.append(
+                "External integrations are disabled by default. Set AIRGAP_MODE=1, "
+                "or explicitly set ALLOW_EXTERNAL_INTEGRATIONS=true after review."
+            )
+
+        if os.getenv("SKIP_SCHEMA_CHECK", "1").lower() in ("1", "true", "yes"):
+            problems.append("SKIP_SCHEMA_CHECK must be disabled in production.")
 
         if problems:
             msg = "\n".join(f"  - {p}" for p in problems)

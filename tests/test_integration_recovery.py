@@ -11,10 +11,11 @@ pytestmark = pytest.mark.asyncio
 async def _insert_orphaned_mission(age_seconds: int):
     """Insert a mission directly into the DB in 'executing' state with an old heartbeat."""
     from backend.database import SessionLocal
-    from backend.models import MissionV2 as Mission, MissionState
+    from backend.models import MissionV2 as Mission, MissionState, User
 
     db = SessionLocal()
     try:
+        test_user = db.query(User).filter(User.username == "test_admin").first()
         mission = Mission(
             id=str(uuid.uuid4()),
             name=f"orphan_{uuid.uuid4().hex[:6]}",
@@ -25,6 +26,7 @@ async def _insert_orphaned_mission(age_seconds: int):
             constraints={},
             assigned_vehicles=[],
             created_by="test",
+            tenant_id=test_user.tenant_id if test_user else None,
             started_at=utcnow() - timedelta(seconds=age_seconds),
             last_heartbeat=utcnow() - timedelta(seconds=age_seconds),
         )

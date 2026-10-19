@@ -37,10 +37,15 @@ class SandboxManager:
             "docker", "run", "--rm", "-i",
             "--name", f"sandbox_{execution_id}",
             "--user", f"{self.uid}:{self.gid}",
+            "--read-only",
+            "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges:true",
             "--memory", f"{memory_mb}m",
+            "--memory-swap", f"{memory_mb}m",
             "--cpus", str(cpu_cores),
             "--pids-limit", str(SandboxConfig.MAX_PROCESSES),
             "--ulimit", f"nofile={SandboxConfig.MAX_FILE_HANDLES}",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m",
             "-w", "/home/sandbox",
         ]
         if not SandboxConfig.NETWORK_ENABLED:

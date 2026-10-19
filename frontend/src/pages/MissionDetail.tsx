@@ -157,9 +157,8 @@ export default function MissionDetail() {
     setBusy(true)
     setError('')
     try {
-      const token = localStorage.getItem('token')
       if (path === 'execute') {
-        await axios.post(`/missions/${id}/execute-with-token`, { token })
+        await axios.post(`/missions/${id}/execute`)
       } else {
         await axios.post(`/missions/${id}/${path}`)
       }

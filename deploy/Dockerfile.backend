@@ -26,8 +26,8 @@ RUN pip install --no-cache-dir --upgrade pip && \
 WORKDIR /app
 
 # Python dependencies
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt requirements.lock ./
+RUN pip install --no-cache-dir -r requirements.txt -c requirements.lock
 
 # Application source
 COPY backend/ ./backend/

@@ -115,7 +115,7 @@ async def test_reactive_chain_starts_open(client, admin_headers):
 # Deny path — closes chain with reason
 # ---------------------------------------------------------------------------
 
-async def test_deny_closes_chain(client, admin_headers):
+async def test_deny_closes_chain(client, admin_headers, approver_headers):
     vid = await _make_vehicle(client, admin_headers)
     ev = await _make_hostile_event(client, admin_headers)
     mission_id = await _propose_response(client, admin_headers, ev["id"], vid)
@@ -124,7 +124,7 @@ async def test_deny_closes_chain(client, admin_headers):
     r = await client.post(
         f"/missions/{mission_id}/deny",
         json={"reason": "Exercise drill — stand down"},
-        headers=admin_headers,
+        headers=approver_headers,
     )
     assert r.status_code == 200, r.text
     assert r.json()["state"] == "aborted"
@@ -138,20 +138,20 @@ async def test_deny_closes_chain(client, admin_headers):
     assert "denied" in last["summary"].lower()
     assert "drill" in last["summary"].lower()
     assert last["payload"]["final_state"] == "aborted"
-    assert last["payload"]["denied_by"] == "test_admin"
+    assert last["payload"]["denied_by"] == "test_approver"
 
 
 # ---------------------------------------------------------------------------
 # Abort path — closes chain
 # ---------------------------------------------------------------------------
 
-async def test_abort_closes_chain(client, admin_headers):
+async def test_abort_closes_chain(client, admin_headers, approver_headers):
     vid = await _make_vehicle(client, admin_headers)
     ev = await _make_hostile_event(client, admin_headers)
     mission_id = await _propose_response(client, admin_headers, ev["id"], vid)
 
     # Approve then immediately abort (before execution completes)
-    r = await client.post(f"/missions/{mission_id}/approve", headers=admin_headers)
+    r = await client.post(f"/missions/{mission_id}/approve", headers=approver_headers)
     assert r.status_code == 200
     assert r.json()["state"] == "approved"
 
@@ -173,12 +173,12 @@ async def test_abort_closes_chain(client, admin_headers):
 # Idempotence — closing twice doesn't produce two outcome nodes
 # ---------------------------------------------------------------------------
 
-async def test_double_abort_does_not_double_close(client, admin_headers):
+async def test_double_abort_does_not_double_close(client, admin_headers, approver_headers):
     vid = await _make_vehicle(client, admin_headers)
     ev = await _make_hostile_event(client, admin_headers)
     mission_id = await _propose_response(client, admin_headers, ev["id"], vid)
 
-    await client.post(f"/missions/{mission_id}/approve", headers=admin_headers)
+    await client.post(f"/missions/{mission_id}/approve", headers=approver_headers)
     await client.post(f"/missions/{mission_id}/abort", headers=admin_headers)
 
     decision_id = await _get_chain_for_event(client, admin_headers, ev["id"])
@@ -192,12 +192,12 @@ async def test_double_abort_does_not_double_close(client, admin_headers):
 # Approval node appended when approval happens before abort
 # ---------------------------------------------------------------------------
 
-async def test_approval_then_abort_records_both_nodes(client, admin_headers):
+async def test_approval_then_abort_records_both_nodes(client, admin_headers, approver_headers):
     vid = await _make_vehicle(client, admin_headers)
     ev = await _make_hostile_event(client, admin_headers)
     mission_id = await _propose_response(client, admin_headers, ev["id"], vid)
 
-    await client.post(f"/missions/{mission_id}/approve", headers=admin_headers)
+    await client.post(f"/missions/{mission_id}/approve", headers=approver_headers)
     await client.post(f"/missions/{mission_id}/abort", headers=admin_headers)
 
     decision_id = await _get_chain_for_event(client, admin_headers, ev["id"])

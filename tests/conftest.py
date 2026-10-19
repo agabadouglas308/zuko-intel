@@ -25,6 +25,9 @@ if os.path.exists(_TEST_DB):
 
 os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_DB}"
 os.environ["BYPASS_LOW_RISK_APPROVAL"] = "0"
+os.environ["DEBUG"] = "true"
+os.environ["AIRGAP_MODE"] = "1"
+os.environ["SKIP_SCHEMA_CHECK"] = "1"
 os.environ.setdefault("GROQ_API_KEY", "test-key-not-used")
 os.environ.setdefault("SECRET_KEY", "test-secret-do-not-use-in-prod")
 os.environ.setdefault("LOGIN_LOCKOUT_SECONDS", "5")
@@ -270,6 +273,13 @@ async def approver_token(client) -> str:
     return await _login(client, "test_approver", "ap123")
 
 
+@pytest_asyncio.fixture
+async def second_admin_token(client) -> str:
+    """Separate admin identity for testing the four-eyes approval rule."""
+    _create_user("test_second_admin", "admin456", "admin")
+    return await _login(client, "test_second_admin", "admin456")
+
+
 @pytest.fixture
 def admin_headers(admin_token):
     return {"Authorization": f"Bearer {admin_token}"}
@@ -283,6 +293,11 @@ def operator_headers(operator_token):
 @pytest.fixture
 def approver_headers(approver_token):
     return {"Authorization": f"Bearer {approver_token}"}
+
+
+@pytest.fixture
+def second_admin_headers(second_admin_token):
+    return {"Authorization": f"Bearer {second_admin_token}"}
 
 
 # ---------------------------------------------------------------------------

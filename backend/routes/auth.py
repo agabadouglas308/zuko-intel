@@ -55,7 +55,6 @@ def validate_password_strength(password: str) -> None:
 class UserCreate(BaseModel):
     username: str
     password: str
-    role: str = "operator"
 
 class UserOut(BaseModel):
     username: str
@@ -133,7 +132,7 @@ def register(user_data: UserCreate, db: Session = Depends(get_db)):
         })
         return UserOut(
             username=user_data.username,
-            role=user_data.role,
+            role="operator",
             is_active=True,
         )
 
@@ -142,7 +141,8 @@ def register(user_data: UserCreate, db: Session = Depends(get_db)):
         id=str(uuid.uuid4()),
         username=user_data.username,
         hashed_password=hashed,
-        role=user_data.role,
+        # Self-registration must never confer a privileged role.
+        role="operator",
         is_active=1
     )
     db.add(new_user)
@@ -471,9 +471,27 @@ class MFASetupResponse(BaseModel):
     secret: str
     provisioning_uri: str
 
+class MFAReauthRequest(BaseModel):
+    password: str
+    totp_code: Optional[str] = None
+
+def _verify_mfa_reauth(user: User, body: MFAReauthRequest) -> None:
+    if not verify_password(body.password, user.hashed_password):
+        raise HTTPException(status_code=401, detail="Reauthentication failed")
+    if user.mfa_enabled:
+        if not body.totp_code:
+            raise HTTPException(status_code=401, detail="MFA code required")
+        try:
+            secret = get_cipher().decrypt(user.mfa_secret)
+        except CipherError:
+            raise HTTPException(status_code=500, detail="MFA configuration error")
+        if not secret or not pyotp.TOTP(secret).verify(body.totp_code):
+            raise HTTPException(status_code=401, detail="Reauthentication failed")
+
 @router.post("/auth/mfa/setup", response_model=MFASetupResponse)
-def mfa_setup(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def mfa_setup(body: MFAReauthRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Generate a new TOTP secret and return the provisioning URI for a QR code."""
+    _verify_mfa_reauth(current_user, body)
     secret = pyotp.random_base32()
     uri = pyotp.totp.TOTP(secret).provisioning_uri(
         name=current_user.username, issuer_name="ZukoIntel"
@@ -494,8 +512,12 @@ class MFAVerifyRequest(BaseModel):
     totp_code: str
 
 @router.post("/auth/mfa/enable")
-def mfa_enable(body: MFAVerifyRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def mfa_enable(body: MFAVerifyRequest, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Verify the first code and turn on MFA for this user."""
+    client_ip = request.client.host if request.client else "unknown"
+    locked, remaining = login_limiter.is_locked_out(current_user.username, client_ip)
+    if locked:
+        raise HTTPException(429, f"Too many failed attempts. Try again in {remaining} seconds.")
     if not current_user.mfa_secret:
         raise HTTPException(400, "MFA setup not initiated")
 
@@ -506,15 +528,29 @@ def mfa_enable(body: MFAVerifyRequest, current_user: User = Depends(get_current_
 
     totp = pyotp.TOTP(secret)
     if not totp.verify(body.totp_code):
+        login_limiter.record_failure(current_user.username, client_ip)
         raise HTTPException(400, "Invalid code")
+
+    login_limiter.record_success(current_user.username, client_ip)
 
     current_user.mfa_enabled = 1
     db.commit()
     return {"message": "MFA enabled successfully"}
 
 @router.post("/auth/mfa/disable")
-def mfa_disable(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """Turn off MFA (requires being already logged in)."""
+def mfa_disable(body: MFAReauthRequest, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Turn off MFA only after password and enabled-factor verification."""
+    client_ip = request.client.host if request.client else "unknown"
+    locked, remaining = login_limiter.is_locked_out(current_user.username, client_ip)
+    if locked:
+        raise HTTPException(429, f"Too many failed attempts. Try again in {remaining} seconds.")
+    try:
+        _verify_mfa_reauth(current_user, body)
+    except HTTPException as exc:
+        if exc.status_code == 401:
+            login_limiter.record_failure(current_user.username, client_ip)
+        raise
+    login_limiter.record_success(current_user.username, client_ip)
     current_user.mfa_enabled = 0
     current_user.mfa_secret = None
     db.commit()

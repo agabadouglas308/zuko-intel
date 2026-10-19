@@ -12,6 +12,18 @@ from src.util.time import utcnow
 
 router = APIRouter()
 
+
+def _approval_for_user(db: Session, request_id: str, user: User):
+    approval = db.query(ApprovalRequest).filter(
+        ApprovalRequest.request_id == request_id
+    ).first()
+    if not approval:
+        raise HTTPException(status_code=404, detail="Request not found")
+    requester = db.query(User).filter(User.id == approval.requester_id).first()
+    if not requester or requester.tenant_id != user.tenant_id:
+        raise HTTPException(status_code=404, detail="Request not found")
+    return approval
+
 # Schemas
 class ApprovalRequestCreate(BaseModel):
     action_type: str
@@ -70,9 +82,14 @@ def list_pending_requests(
     if current_user.role not in ["admin", "approver"]:
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
-    requests = db.query(ApprovalRequest).filter(
-        ApprovalRequest.status == ApprovalStatus.PENDING
-    ).order_by(ApprovalRequest.created_at.desc()).all()
+    requests = (
+        db.query(ApprovalRequest)
+        .join(User, User.id == ApprovalRequest.requester_id)
+        .filter(
+            ApprovalRequest.status == ApprovalStatus.PENDING,
+            User.tenant_id == current_user.tenant_id,
+        ).order_by(ApprovalRequest.created_at.desc()).all()
+    )
 
     return [
         ApprovalRequestOut(
@@ -96,9 +113,9 @@ def approve_request(
     current_user: User = Depends(require_role("approver"))
 ):
     """Approve a pending request."""
-    approval = db.query(ApprovalRequest).filter(ApprovalRequest.request_id == request_id).first()
-    if not approval:
-        raise HTTPException(status_code=404, detail="Request not found")
+    approval = _approval_for_user(db, request_id, current_user)
+    if approval.requester_id == current_user.id:
+        raise HTTPException(status_code=403, detail="The requester cannot approve their own request")
     if approval.status != ApprovalStatus.PENDING:
         raise HTTPException(status_code=400, detail="Request is not pending")
 
@@ -129,9 +146,9 @@ def deny_request(
     current_user: User = Depends(require_role("approver"))
 ):
     """Deny a pending request."""
-    approval = db.query(ApprovalRequest).filter(ApprovalRequest.request_id == request_id).first()
-    if not approval:
-        raise HTTPException(status_code=404, detail="Request not found")
+    approval = _approval_for_user(db, request_id, current_user)
+    if approval.requester_id == current_user.id:
+        raise HTTPException(status_code=403, detail="The requester cannot deny their own request")
     if approval.status != ApprovalStatus.PENDING:
         raise HTTPException(status_code=400, detail="Request is not pending")
 
@@ -161,9 +178,7 @@ def get_approval_status(
     current_user: User = Depends(get_current_user)
 ):
     """Get the status of an approval request."""
-    approval = db.query(ApprovalRequest).filter(ApprovalRequest.request_id == request_id).first()
-    if not approval:
-        raise HTTPException(status_code=404, detail="Request not found")
+    approval = _approval_for_user(db, request_id, current_user)
     # Users can only see their own requests, or approvers can see any
     if approval.requester_id != current_user.id and current_user.role not in ["admin", "approver"]:
         raise HTTPException(status_code=403, detail="Insufficient permissions")

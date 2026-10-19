@@ -50,7 +50,8 @@ The security model must protect:
 ## Authentication
 
 ### Identity
-- Users register with a username, a password, and a role.
+- Public registration creates operator accounts only. Privileged roles
+  must be assigned through a controlled administrator provisioning path.
 - Passwords are hashed with PBKDF2-SHA256.
 - Login exchanges credentials for a JWT signed with the server's
   SECRET_KEY.
@@ -69,7 +70,7 @@ The security model must protect:
 ### Login Rate Limiting
 - 5 failed attempts per (username, client_ip) within 5 minutes.
 - Lockout duration: 15 minutes.
-- State is in-memory; restart the backend to clear.
+- State is cached in memory and persisted in the database when available.
 
 ### WebSocket Authentication
 - WebSockets do not accept the JWT directly in the URL.
@@ -97,6 +98,11 @@ The security model must protect:
   allowed / requires_approval.
 - Mission-level: the policy service assigns a risk level and an
   approver_roles list; the approval endpoint enforces it.
+- Mission reads and control operations are scoped to the caller's tenant;
+  legacy rows without a tenant are visible only to their creator.
+- A requester cannot approve or deny their own approval request.
+- MFA setup and disable require password reauthentication; disabling an
+  active MFA factor also requires its current TOTP code.
 
 ### Approval Workflow
 - Any action that the policy service marks as requiring approval
@@ -130,12 +136,15 @@ On 429, the Retry-After header indicates how many seconds to wait.
 
 Untrusted code is executed inside Docker containers with strict limits:
 
+- Execution is disabled by default (`SANDBOX_ENABLED=false`).
+
 - Network: --network none.
 - CPU: 0.5 cores.
 - Memory: 256 MB.
 - Processes: pids-limit 64.
 - File handles: ulimit nofile=256.
-- Filesystem: read-only outside a per-execution temp directory.
+- Filesystem: read-only container root with a restricted temporary filesystem.
+- Linux capabilities are dropped and privilege escalation is disabled.
 - Non-root user mapped to the host UID to avoid permission escapes.
 
 Every execution is persisted to sandbox_executions with the user,
@@ -145,7 +154,8 @@ tool, parameters, and outcome.
 
 ## Audit Trail
 
-Two parallel records are kept:
+The application currently has two audit mechanisms, but they are not
+consistently written as parallel records:
 
 1. logs/audit.jsonl (append-only, local disk).
 2. audit_logs table in PostgreSQL.
@@ -158,11 +168,11 @@ Each entry records:
 - mission_id (when applicable)
 - details (structured payload)
 
-The /audit endpoint exposes read access to admins and approvers, with
-filters and CSV export.
-
-Audit writes are fail-open: if the log file or DB is unavailable, the
-primary action still succeeds, but a warning is emitted.
+The `/audit` endpoint reads the database table. The hash-chained file
+logger is used by selected application paths. Audit coverage, tenant
+scoping, and durable write behavior must be verified for each deployment;
+this mechanism alone is not an immutable or independently replicated audit
+service.
 
 ---
 
