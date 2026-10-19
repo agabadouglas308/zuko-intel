@@ -1,6 +1,8 @@
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Form
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+import pyotp
+from backend.services.crypto import get_cipher, CipherError
 from sqlalchemy.orm import Session
 from datetime import datetime, timedelta
 from jose import JWTError, jwt
@@ -160,6 +162,7 @@ def register(user_data: UserCreate, db: Session = Depends(get_db)):
 
 @router.post("/auth/login", response_model=Token)
 def login(form_data: OAuth2PasswordRequestForm = Depends(),
+          totp_code: str = Form(None),
           request: Request = None,
           db: Session = Depends(get_db)):
     # Determine client IP
@@ -181,6 +184,21 @@ def login(form_data: OAuth2PasswordRequestForm = Depends(),
         raise HTTPException(status_code=401, detail="Incorrect username or password")
     if not user.is_active:
         raise HTTPException(status_code=400, detail="Inactive user")
+
+    # MFA Verification
+    if user.mfa_enabled:
+        if not totp_code:
+            raise HTTPException(status_code=401, detail="MFA code required")
+
+        try:
+            secret = get_cipher().decrypt(user.mfa_secret)
+        except CipherError:
+            raise HTTPException(status_code=500, detail="MFA configuration error")
+
+        totp = pyotp.TOTP(secret)
+        if not totp.verify(totp_code):
+            login_limiter.record_failure(form_data.username, client_ip)
+            raise HTTPException(status_code=401, detail="Invalid MFA code")
 
     # Clear any failures on success
     login_limiter.record_success(form_data.username, client_ip)
@@ -444,3 +462,60 @@ def logout(
         pass
 
     return {"message": "Logged out"}
+
+# ===========================================================================
+# MFA Endpoints
+# ===========================================================================
+
+class MFASetupResponse(BaseModel):
+    secret: str
+    provisioning_uri: str
+
+@router.post("/auth/mfa/setup", response_model=MFASetupResponse)
+def mfa_setup(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Generate a new TOTP secret and return the provisioning URI for a QR code."""
+    secret = pyotp.random_base32()
+    uri = pyotp.totp.TOTP(secret).provisioning_uri(
+        name=current_user.username, issuer_name="ZukoIntel"
+    )
+
+    try:
+        enc_secret = get_cipher().encrypt(secret)
+    except CipherError as e:
+        raise HTTPException(500, f"Encryption failed: {e}")
+
+    # Save the secret (but do not enable it yet)
+    current_user.mfa_secret = enc_secret
+    db.commit()
+
+    return {"secret": secret, "provisioning_uri": uri}
+
+class MFAVerifyRequest(BaseModel):
+    totp_code: str
+
+@router.post("/auth/mfa/enable")
+def mfa_enable(body: MFAVerifyRequest, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Verify the first code and turn on MFA for this user."""
+    if not current_user.mfa_secret:
+        raise HTTPException(400, "MFA setup not initiated")
+
+    try:
+        secret = get_cipher().decrypt(current_user.mfa_secret)
+    except CipherError:
+        raise HTTPException(500, "MFA configuration error")
+
+    totp = pyotp.TOTP(secret)
+    if not totp.verify(body.totp_code):
+        raise HTTPException(400, "Invalid code")
+
+    current_user.mfa_enabled = 1
+    db.commit()
+    return {"message": "MFA enabled successfully"}
+
+@router.post("/auth/mfa/disable")
+def mfa_disable(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Turn off MFA (requires being already logged in)."""
+    current_user.mfa_enabled = 0
+    current_user.mfa_secret = None
+    db.commit()
+    return {"message": "MFA disabled"}

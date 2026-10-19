@@ -144,6 +144,10 @@ class User(Base):
     sso_subject = Column(String(255), nullable=True, index=True)
     sso_issuer = Column(String(255), nullable=True, index=True)
 
+    # MFA
+    mfa_secret = Column(Text, nullable=True)  # Encrypted via SecretsCipher
+    mfa_enabled = Column(Integer, default=0, nullable=False)
+
 class Tool(Base):
     __tablename__ = "tools"
 

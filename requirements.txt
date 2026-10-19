@@ -30,6 +30,7 @@ alembic
 # Auth
 python-jose
 passlib
+pyotp               # MFA (TOTP)
 
 # Envelope encryption for secrets at rest (AES-256-GCM)
 cryptography
