@@ -27,12 +27,30 @@ frames, label with CVAT or Label Studio, export YOLO format.
 Minimum viable: ~500 labelled frames across varied lighting, range,
 and background.
 
-## Training
+## Training on a CPU-only computer with 8 GB RAM
 
-    python scripts/train_drone_detector.py --epochs 100
+The script defaults are tuned for a modest CPU: YOLOv8n, 416-pixel images,
+batch size 2, no dataloader worker processes, and no dataset cache. Start
+with the defaults; if the machine starts swapping, use batch size 1 and
+320-pixel images:
 
-On CPU this takes hours. On a modest GPU (RTX 3060+), ~30-60 min for
-100 epochs on 500 frames.
+    python scripts/train_drone_detector.py
+
+CPU training can take many hours or longer depending on the dataset and
+processor. Keep free disk space for base weights and `runs/` checkpoints.
+The best weights are copied to `models/drone_yolov8n.pt`.
+
+For a smaller/faster run:
+
+    python scripts/train_drone_detector.py --imgsz 320 --batch 1 --epochs 30
+
+The dataset must exist before training; no drone weights are included in
+the repository. Dataset quality and varied labeled examples determine
+whether the resulting detector is useful.
+
+This project currently maps class names `drone`, `UAV`, and `UAS` to the
+ZukoIntel `drone` category. `UGV` and `ground_vehicle` map to `vehicle`.
+Other labels map to `unknown` unless you provide an explicit class map.
 
 ## Inference
 
@@ -43,4 +61,5 @@ Once `models/drone_yolov8n.pt` exists, the CLI auto-discovers it:
         --detector yolo --sensor-id drone-cam-01 \
         --emit jsonl --output logs/drone_events.jsonl
 
-Every detection will have `object_class: "drone"`.
+UAV detections are emitted as `object_class: "drone"`; UGV detections are
+emitted as `object_class: "vehicle"`.

@@ -92,6 +92,16 @@ class YoloDetector(Detector):
         self.conf_threshold = conf_threshold
         self.device = device
         self.class_map = {**_COCO_TO_ZUKO, **(class_map or {})}
+        # Make a single-class custom dataset named "drone" plug-and-play.
+        if class_map is None and Path(resolved).exists():
+            names = self.model.names
+            values = names.values() if isinstance(names, dict) else names
+            for name in values:
+                normalized = str(name).strip().lower()
+                if normalized in {"drone", "uav", "uas"}:
+                    self.class_map[str(name)] = "drone"
+                elif normalized in {"ugv", "ground_vehicle", "ground vehicle"}:
+                    self.class_map[str(name)] = "vehicle"
         self.verbose = verbose
         logger.info("YOLO model loaded: %s", resolved)
 

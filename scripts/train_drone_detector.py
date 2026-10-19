@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Train a custom YOLOv8n drone detector.
+Train a small custom YOLO drone detector on CPU-friendly settings.
 
 Expects a YOLO-format dataset at data/drone_dataset/ (see
 scripts/DRONE_DATASET.md). Trained weights are copied to
@@ -15,11 +15,15 @@ from pathlib import Path
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default="data/drone_dataset/dataset.yaml")
-    ap.add_argument("--epochs", type=int, default=100)
-    ap.add_argument("--imgsz", type=int, default=640)
-    ap.add_argument("--batch", type=int, default=16)
+    ap.add_argument("--epochs", type=int, default=50)
+    ap.add_argument("--imgsz", type=int, default=416)
+    ap.add_argument("--batch", type=int, default=2)
     ap.add_argument("--base", default="yolov8n.pt")
     ap.add_argument("--name", default="drone_yolov8n")
+    ap.add_argument("--workers", type=int, default=0,
+                    help="Keep data loading single-process to limit RAM use.")
+    ap.add_argument("--device", default="cpu")
+    ap.add_argument("--patience", type=int, default=10)
     args = ap.parse_args()
 
     try:
@@ -32,8 +36,11 @@ def main():
                  f"See scripts/DRONE_DATASET.md.")
 
     model = YOLO(args.base)
-    model.train(data=args.data, epochs=args.epochs, imgsz=args.imgsz,
-                batch=args.batch, name=args.name)
+    model.train(
+        data=args.data, epochs=args.epochs, imgsz=args.imgsz,
+        batch=args.batch, workers=args.workers, device=args.device,
+        patience=args.patience, amp=False, cache=False, name=args.name,
+    )
 
     best = Path(f"runs/detect/{args.name}/weights/best.pt")
     if best.exists():
