@@ -272,17 +272,22 @@ class MCEService:
             has_alternate_vehicle = any(
                 vehicle_id not in failed_vehicles for vehicle_id in vehicle_ids
             )
-            if (
-                failed_vehicles
-                and has_alternate_vehicle
-                and not self._aborted.get(mission_id)
-            ):
-                reassigned = await self._reassign_pending(
-                    db, mission, failed_vehicles, constraints, token
-                )
-                if reassigned:
-                    # Recompute overall success from task states
-                    pass
+            if failed_vehicles and not self._aborted.get(mission_id):
+                if has_alternate_vehicle:
+                    reassigned = await self._reassign_pending(
+                        db, mission, failed_vehicles, constraints, token
+                    )
+                    if not reassigned:
+                        self._fail_mission(
+                            db, mission,
+                            "Sub-plan failed and no alternate vehicle could take over."
+                        )
+                        return
+                else:
+                    self._fail_mission(
+                        db, mission, "One or more vehicle sub-plans failed."
+                    )
+                    return
 
             # Check for any task still pending after both rounds
             pending_count = db.query(MissionTask).filter(
