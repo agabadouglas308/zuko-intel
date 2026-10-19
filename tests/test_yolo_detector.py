@@ -36,10 +36,18 @@ def test_resolve_explicit_path():
     assert _resolve_model_path("/tmp/custom.pt") == "/tmp/custom.pt"
 
 
-def test_resolve_default_is_coco_when_no_custom_model():
-    from src.perception.detectors.yolo import _resolve_model_path
-    # models/drone_yolov8n.pt should not exist in this repo yet
-    assert _resolve_model_path(None).endswith("yolov8n.pt")
+def test_resolve_default_is_coco_when_no_custom_model(monkeypatch):
+    import src.perception.detectors.yolo as yolo_mod
+    monkeypatch.setattr(yolo_mod, "_CUSTOM_MODEL_CANDIDATES", [])
+    assert yolo_mod._resolve_model_path(None) == yolo_mod._DEFAULT_COCO_MODEL
+
+
+def test_resolve_default_prefers_existing_custom_model(tmp_path, monkeypatch):
+    import src.perception.detectors.yolo as yolo_mod
+    custom = tmp_path / "drone.pt"
+    custom.touch()
+    monkeypatch.setattr(yolo_mod, "_CUSTOM_MODEL_CANDIDATES", [str(custom)])
+    assert yolo_mod._resolve_model_path(None) == str(custom)
 
 
 # ---------------------------------------------------------------------------
@@ -50,7 +58,9 @@ def test_resolve_default_is_coco_when_no_custom_model():
 def test_yolo_blank_frame_no_detections():
     pytest.importorskip("ultralytics")
     from src.perception.detectors.yolo import YoloDetector
-    det = YoloDetector(conf_threshold=0.5, verbose=False)
+    # This test checks baseline COCO behavior regardless of local custom
+    # weights in models/.
+    det = YoloDetector(model_path="yolov8n.pt", conf_threshold=0.5, verbose=False)
     blank = np.full((480, 640, 3), 255, dtype=np.uint8)
     frame = Frame(data=blank, index=0, source_id="test-blank")
     assert det.detect(frame) == []
@@ -74,7 +84,10 @@ def test_yolo_classifies_bus_jpg(tmp_path):
     assert img is not None
     frame = Frame(data=img, index=0, source_id="test-bus")
 
-    det = YoloDetector(conf_threshold=0.25, verbose=False)
+    # The assertions below are specifically about COCO's person/vehicle
+    # classes, so pin the baseline model instead of auto-discovering local
+    # custom UAV/UGV weights.
+    det = YoloDetector(model_path="yolov8n.pt", conf_threshold=0.25, verbose=False)
     detections = det.detect(frame)
 
     assert len(detections) > 0
