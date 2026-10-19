@@ -100,7 +100,10 @@ The security model must protect:
   approver_roles list; the approval endpoint enforces it.
 - Mission reads and control operations are scoped to the caller's tenant;
   legacy rows without a tenant are visible only to their creator.
-- A requester cannot approve or deny their own approval request.
+- A requester cannot approve or deny their own approval request. The
+  mission-specific approval route allows an admin to approve their own
+  mission only when `DEBUG=true`, for local development; self-denial remains
+  prohibited.
 - MFA setup and disable require password reauthentication; disabling an
   active MFA factor also requires its current TOTP code.
 

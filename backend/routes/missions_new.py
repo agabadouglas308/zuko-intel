@@ -6,6 +6,7 @@ from typing import List, Optional, Dict, Any
 import uuid
 
 from backend.database import get_db
+from backend.config import settings
 from backend.models import (
     MissionV2 as Mission, MissionTaskV2 as MissionTask,
     MissionEventV2 as MissionEvent, MissionState, MissionType,
@@ -394,7 +395,14 @@ async def approve_mission(
             403,
             f"This mission requires one of these roles: {required_roles}",
         )
-    if mission.created_by == current_user.username or (linked and linked.requester_id == current_user.id):
+    is_requester = (
+        mission.created_by == current_user.username
+        or (linked and linked.requester_id == current_user.id)
+    )
+    # Temporary local-development escape hatch: let an admin approve their
+    # own mission while the project is being set up. Production keeps the
+    # requester/approver separation enforced.
+    if is_requester and not (settings.DEBUG and current_user.role == "admin"):
         raise HTTPException(403, "The mission creator/requester cannot approve their own mission")
 
     # Resolve the approval request if present
@@ -622,7 +630,6 @@ import asyncio as _asyncio
 from fastapi import WebSocket, WebSocketDisconnect, Query
 from jose import JWTError, jwt
 from backend.database import SessionLocal
-from backend.config import settings
 
 
 @router.websocket("/missions/{mission_id}/ws")
