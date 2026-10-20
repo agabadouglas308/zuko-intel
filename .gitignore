@@ -100,3 +100,9 @@ zuko_*.txt
 
 # TLS Certificates (generated locally, never commit)
 deploy/certs/
+
+# Secrets and runtime data — never commit
+config/secret_key
+config/field_encryption_key
+config/codex.sqlite3
+*.sqlite3

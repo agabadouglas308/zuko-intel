@@ -108,7 +108,8 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
                 raise credentials_exception
 
         token_data = TokenData(username=username)
-    except JWTError:
+    except JWTError as e:
+        print(f"[AUTH DEBUG] JWTError: {e} | Token: {token[:15]}...", flush=True)
         raise credentials_exception
     user = get_user(db, token_data.username)
     if user is None:

@@ -46,7 +46,7 @@ logger = logging.getLogger("mce.service")
 class MCEService:
     """Background mission executor."""
 
-    def __init__(self, api_base: str = "http://localhost:8001"):
+    def __init__(self, api_base: str = "http://127.0.0.1:8001"):
         self.api_base = api_base
         self.pcs = MissionPCS()
         self.advisor = MissionAdvisor()
@@ -76,7 +76,14 @@ class MCEService:
     def start_mission(self, mission_id: str, token: str) -> bool:
         if mission_id in self._running_missions:
             return False
-        task = asyncio.create_task(self._run_mission(mission_id, token))
+        # Generate a system token for internal simulator calls
+        from backend.routes.auth import create_access_token
+        from datetime import timedelta
+        system_token = create_access_token(
+            data={"sub": "system_mce", "role": "admin"},
+            expires_delta=timedelta(hours=1)
+        )
+        task = asyncio.create_task(self._run_mission(mission_id, system_token))
         self._running_missions[mission_id] = task
         return True
 
@@ -212,6 +219,17 @@ class MCEService:
             except Exception:
                 logger.exception("Failed to append execution node")
 
+            # Pre-flight health check
+            from backend.services.simulation_service import simulation_manager
+            for vid in vehicle_ids:
+                v = simulation_manager.get_vehicle(vid)
+                if not v:
+                    self._fail_mission(db, mission, f"Vehicle {vid} not found in simulator.")
+                    return
+                if v.status == "failed":
+                    self._fail_mission(db, mission, f"Vehicle {vid} is in a FAILED state. Please reset it in the Vehicles page.")
+                    return
+
             mission.state = MissionState.EXECUTING
             mission.started_at = utcnow()
             db.commit()
@@ -257,10 +275,12 @@ class MCEService:
 
             # Evaluate first-round results
             failed_vehicles = []
+            exact_error = None
             for vid, result in zip(vehicle_ids, results):
                 if isinstance(result, Exception):
+                    exact_error = str(result)
                     self._log_event(db, mission_id, "vehicle_error", "system", {
-                        "vehicle_id": vid, "error": str(result)
+                        "vehicle_id": vid, "error": exact_error
                     })
                     failed_vehicles.append(vid)
                 elif result is False:
@@ -285,7 +305,7 @@ class MCEService:
                         return
                 else:
                     self._fail_mission(
-                        db, mission, "One or more vehicle sub-plans failed."
+                        db, mission, f"Sub-plan failed: {exact_error or 'Unknown error'}"
                     )
                     return
 
@@ -621,6 +641,12 @@ class MCEService:
 
         ok = await self._send_vehicle_command(vehicle_id, cmd, cmd_params, token)
         if not ok:
+            self._log_event(db, mission.id, "command_rejected", "system", {
+                "vehicle_id": vehicle_id,
+                "task_type": ttype,
+                "parameters": cmd_params,
+                "note": "Check backend terminal for the exact HTTP error (likely a token issue or the vehicle is in a FAILED state)."
+            })
             return False
 
         return await self._wait_for_task_completion(
@@ -794,10 +820,11 @@ class MCEService:
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 r = await client.post(url, json=body, headers=headers)
-                return r.status_code == 200
+                if r.status_code != 200:
+                    raise RuntimeError(f"HTTP {r.status_code} - {r.text}")
+                return True
         except Exception as e:
-            logger.error("Failed to send command: %s", e)
-            return False
+            raise RuntimeError(f"Simulator rejected '{command}' for {vehicle_id}: {e}")
 
     async def _get_telemetry(self, vehicle_id: str, token: str) -> Optional[Dict[str, Any]]:
         url = f"{self.api_base}/sim/vehicles/{vehicle_id}/telemetry"
