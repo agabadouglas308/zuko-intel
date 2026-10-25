@@ -79,7 +79,7 @@ def create_access_token(data: dict, expires_delta: timedelta = None):
     if expires_delta:
         expire = utcnow() + expires_delta
     else:
-        expire = utcnow() + timedelta(minutes=15)
+        expire = utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
@@ -108,8 +108,9 @@ async def get_current_user(token: str = Depends(oauth2_scheme), db: Session = De
                 raise credentials_exception
 
         token_data = TokenData(username=username)
-    except JWTError as e:
-        print(f"[AUTH DEBUG] JWTError: {e} | Token: {token[:15]}...", flush=True)
+    except JWTError:
+        # Never log token material, not even a prefix: logs are shipped,
+        # archived, and read by people who should not hold credentials.
         raise credentials_exception
     user = get_user(db, token_data.username)
     if user is None:
