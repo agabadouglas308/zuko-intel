@@ -176,6 +176,44 @@ sit, and why each layer exists.
 - In-flight vehicles are marked paused on backend restart.
 - Orphaned missions are failed cleanly on startup.
 
+### 15. Capability & Effectors
+- Files: src/capability/
+- CapabilityProfile declares mobility, sensors, actuators, and effectors
+  per vehicle. EffectorProfile adds category, lethality class, minimum
+  authorization tier, range, and immutable prohibitions.
+- The PCS validates every effector task against the profile before a plan
+  can be approved. Kinetic intercept appears in no default profile.
+
+### 16. Perception
+- Files: src/perception/, backend/services/perception_service.py
+- Pipeline: source -> detector -> projector -> emitter.
+- Sources: synthetic, video file, webcam.
+- Detectors: null, motion, Haar, HOG, YOLO (COCO), custom drone model.
+- Emitters: HTTP, JSONL, in-process callable.
+- Pinhole pixel-to-local-NED projection; events land in /perception/events.
+
+### 17. Digital ROE
+- Files: backend/services/reaction_policy_service.py,
+  backend/routes/reaction_policy.py
+- Maps a threat level to a response tier (0 observe ... 6 kinetic ...
+  7 disengage) and the authority that tier requires.
+- Policies clamp escalation with max_authorized_tier and can declare
+  immutable prohibitions; kinetic is prohibited in all shipped templates.
+- Pure and deterministic: it proposes a release, it never executes one.
+
+### 18. Decision Audit
+- Files: backend/services/decision_audit_service.py, src/tracks/
+- Chains link a perception event to the understanding result, the
+  proposed action, its authorization, and the final outcome.
+- Chains are closed on every terminal path (completed, failed, aborted).
+
+### 19. Fleet
+- Files: src/fleet/deconfliction.py, src/fleet/swarm_policy.py,
+  backend/services/allocation_service.py
+- Deconfliction detects spatial and temporal conflicts between
+  concurrent vehicle plans with a sweep over task windows.
+- Swarm policy covers leader handoff and relay reassignment.
+
 ---
 
 ## Data Flow: A Single Mission
@@ -216,11 +254,11 @@ to mission state, vehicle commands, or approval records.
 
 - No ROS 2 native integration yet (deferred pending hardware).
 - No PX4 SITL yet (deferred pending hardware).
-- No perception/computer vision stack yet (deferred pending hardware).
 - No physical hardware integration yet (deferred pending funding).
 
-These are on the roadmap and the architecture is designed to accept
-them without changes to the mission engine.
+Perception, capability profiles, fleet deconfliction, and the
+rules-of-engagement ladder are implemented in software (Components 15-19
+below); they run against the simulator until hardware is available.
 
 ---
 
@@ -247,9 +285,15 @@ them without changes to the mission engine.
         cli/             zukoctl CLI
       agent/             Agent runtime
       sandbox/           Sandbox manager and config
-      simulation/        VehicleSimulator, SensorSuite
+      simulation/        VehicleSimulator, SensorSuite, EKF
       mavlink/           MAVLink bridge and conversions
       governance/        AuditLogger, Authorizer
+      capability/        CapabilityProfile, EffectorProfile, presets
+      perception/        sources, detectors, projector, emitters
+      fleet/             DeconflictionEngine, SwarmPolicyEngine
+      tracks/            Track lifecycle
+      compliance/        Deployment compliance claims
+      tenancy/ sso/ c2/  Tenant context, SSO, C2 ingest
 
     frontend/            React dashboard
       src/               React source
@@ -260,7 +304,7 @@ them without changes to the mission engine.
         pages/           Dashboard, Missions, MissionDetail,
                          MissionNew, MissionDebrief, Vehicles, Login
 
-    tests/               pytest suite (258 tests)
+    tests/               pytest suite (588 tests)
     alembic/             Database migrations
     scripts/             migrate, new_migration, downgrade
     docs/                Screenshots and demo assets

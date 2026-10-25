@@ -12,6 +12,13 @@ systems. It does not control motors or actuators directly. It plans,
 authorizes, and monitors missions, and forwards commands to compliant
 flight controllers over MAVLink.
 
+It also models counter-UAS effectors — RF jamming, GNSS spoofing, laser
+dazzle, net capture, HPM, and kinetic intercept — as declared vehicle
+capabilities. Effector release is governed by an eight-tier rules-of-
+engagement ladder, and that authorization chain is part of this threat
+model: the assets include the decision of whether an effector may fire,
+not only the platform that carries it.
+
 The security model must protect:
 
 1. The platform itself (backend, database, frontend).
@@ -44,6 +51,11 @@ The security model must protect:
 - Zero-day vulnerabilities in Python, FastAPI, or PostgreSQL.
 - Radio-frequency jamming or spoofing of a real drone's RC link.
 - Physical theft of a real drone.
+- Autonomous engagement: a machine deciding on its own to apply an
+  effector. Every effector release must sit inside a mission a human
+  authorized, pass PCS validation, and clear the ROE ladder.
+- Physical effector hardware. This repository ships no driver for a real
+  effector; effector commands terminate in the simulator.
 
 ---
 
@@ -202,7 +214,7 @@ private keys.
 
 ### CORS
 - Allowed origins are read from ALLOWED_ORIGINS in .env.
-- The default is localhost:5173 only.
+- The default is localhost:5173 and 127.0.0.1:5173.
 - Methods and headers are restricted; wildcards are not used.
 
 ### Security Headers
@@ -213,8 +225,12 @@ Every HTTP response includes:
 - Referrer-Policy: strict-origin-when-cross-origin
 - Permissions-Policy: geolocation=(), camera=(), microphone=(), ...
 - Strict-Transport-Security: max-age=31536000; includeSubDomains
-- Content-Security-Policy: default-src 'self'; ... (locked down to
-  the specific domains the platform uses)
+- Content-Security-Policy: default-src 'self'; the allow-list covers
+  only the tile, weather, and airspace domains the dashboard uses.
+
+Known gap: the current `script-src` still permits `'unsafe-inline'` and
+`'unsafe-eval'` so the Vite dev server keeps working. Tighten this in
+`backend/middleware/security_headers.py` before a production deployment.
 
 ### WebSocket
 - WebSockets require a single-use ticket.
@@ -298,14 +314,16 @@ GitHub repository settings.
 The following are on the roadmap and are called out here so they are
 not mistaken for present guarantees:
 
-- Database-backed rate limiting (currently in-memory).
-- Multi-factor authentication.
 - Roles table (roles are strings today; no user-editable role list).
 - JWT key rotation with a kid header.
 - Sessions list and revocation endpoint.
 - mTLS between the backend and the sandbox service.
 - MAVLink 2 signing.
 - Hardware root of trust (TPM) for device identity.
+
+TOTP multi-factor authentication and database-write-through login rate
+limiting are implemented; see `backend/routes/auth.py` and
+`backend/services/auth_rate_limiter.py`.
 
 These will be added as the platform matures and before any
 defence-grade deployment.
