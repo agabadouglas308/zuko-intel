@@ -104,6 +104,10 @@ class MissionCreateRequest(BaseModel):
     vehicle_ids: Optional[List[str]] = Field(None)              # multi-vehicle
     constraints: Optional[Dict[str, Any]] = None
     use_llm: bool = True
+    # Governed override: an admin may create a mission that fails PCS
+    # validation, but only with a recorded reason.
+    pcs_override: bool = False
+    pcs_override_reason: Optional[str] = Field(None, max_length=500)
 
     @field_validator("name", "objective")
     @classmethod
@@ -141,6 +145,59 @@ class MissionResponse(BaseModel):
     objective: str
     assigned_vehicles: List[str]
     created_at: str
+
+
+# Violations that are advisory rather than blocking. Everything else
+# (altitude, geofence, battery, health, weather, airspace, capability)
+# blocks approval and execution unless an admin records an override.
+_PCS_SOFT_VIOLATIONS = ("Mission requires daylight",)
+
+
+def _pcs_blocking(result: Dict[str, Any]) -> List[str]:
+    return [
+        v for v in (result.get("violations") or [])
+        if not str(v).startswith(_PCS_SOFT_VIOLATIONS)
+    ]
+
+
+def _pcs_gate(mission: Mission, allow_override: bool = True) -> None:
+    """Re-run the PCS and refuse the transition on blocking violations."""
+    from src.capability.profile import CapabilityProfile
+
+    vid = (mission.assigned_vehicles or [None])[0]
+    vehicle = simulation_manager.get_vehicle(vid) if vid else None
+    if vehicle is None:
+        raise HTTPException(
+            422, detail={"message": f"Vehicle {vid} is not available", "violations": []}
+        )
+
+    profile = None
+    try:
+        profile = CapabilityProfile.from_dict(
+            getattr(vehicle, "capabilities", None) or {}
+        )
+    except Exception:
+        profile = None
+
+    try:
+        telemetry = vehicle.telemetry()
+    except Exception as e:
+        raise HTTPException(422, detail={"message": f"Telemetry unavailable: {e}", "violations": []})
+
+    verdict = pcs.validate_plan(
+        mission.plan or [], mission.constraints or {}, telemetry,
+        capability_profile=profile,
+    )
+    blocking = _pcs_blocking(verdict)
+    override = (mission.constraints or {}).get("_pcs_override") if allow_override else None
+    if blocking and not override:
+        raise HTTPException(
+            422,
+            detail={
+                "message": "Plan violates mission constraints",
+                "violations": blocking,
+            },
+        )
 
 
 @router.post("/missions")
@@ -238,6 +295,44 @@ async def create_mission(
         pass
 
     pcs_result = pcs.validate_plan(plan, constraints, telemetry, capability_profile=capability_profile)
+
+    # 4b. Enforce the PCS verdict. Previously the result was logged and
+    # discarded, so an infeasible plan could still be approved and flown.
+    constraints["_pcs"] = {
+        "valid": pcs_result.get("valid"),
+        "violations": pcs_result.get("violations", []),
+        "warnings": pcs_result.get("warnings", []),
+        "checked_at": utcnow().isoformat(),
+    }
+    blocking = _pcs_blocking(pcs_result)
+    if blocking:
+        if not req.pcs_override:
+            raise HTTPException(
+                422,
+                detail={
+                    "message": "Plan violates mission constraints",
+                    "violations": blocking,
+                },
+            )
+        if current_user.role != "admin":
+            raise HTTPException(403, "Only an admin may override PCS violations")
+        reason = (req.pcs_override_reason or "").strip()
+        if len(reason) < 10:
+            raise HTTPException(
+                422, "pcs_override_reason is required (minimum 10 characters)"
+            )
+        constraints["_pcs_override"] = {
+            "by": current_user.username,
+            "reason": reason,
+            "at": utcnow().isoformat(),
+            "violations": blocking,
+        }
+        AuditLogger.log("MISSION_PCS_OVERRIDE", {
+            "mission_name": req.name,
+            "by": current_user.username,
+            "reason": reason,
+            "violations": blocking,
+        })
 
     # 5. Evaluate mission policy (risk + approval requirement)
     policy_result = mission_policy_service.evaluate(
@@ -405,6 +500,10 @@ async def approve_mission(
     if is_requester and not (settings.DEBUG and current_user.role == "admin"):
         raise HTTPException(403, "The mission creator/requester cannot approve their own mission")
 
+    # Re-validate before approving: battery and vehicle state may have
+    # changed while the mission sat in the approval queue.
+    _pcs_gate(mission)
+
     # Resolve the approval request if present
     if linked:
         from datetime import datetime
@@ -470,12 +569,27 @@ async def execute_mission(
     _require_mission_control(mission, current_user)
     if mission.state != MissionState.APPROVED:
         raise HTTPException(400, f"Mission must be APPROVED first (state={mission.state.value})")
+
+    conflicts = mce_service.lock_conflicts(mission.assigned_vehicles or [])
+    if conflicts:
+        raise HTTPException(
+            409,
+            detail={
+                "message": "Vehicle already committed to another mission",
+                "conflicts": conflicts,
+            },
+        )
+
+    _pcs_gate(mission)
+
     token = request.headers.get("authorization", "")
     if not token.lower().startswith("bearer "):
         raise HTTPException(401, "Bearer token required")
     started = mce_service.start_mission(mission_id, token)
     if not started:
-        raise HTTPException(400, "Mission already running")
+        raise HTTPException(
+            409, "Mission could not start (already running or vehicle is locked)"
+        )
 
     return {"ok": True, "message": "Mission execution started"}
 
@@ -486,8 +600,31 @@ async def pause_mission(
 ):
     mission = _mission_for_user(db, mission_id, current_user)
     _require_mission_control(mission, current_user)
+    if mission.state != MissionState.EXECUTING:
+        raise HTTPException(
+            400, f"Only an executing mission can be paused (state={mission.state.value})"
+        )
+
+    # State first so the UI reflects it immediately; the executor checks
+    # the pause flag inside its telemetry loop and holds position.
+    mission.state = MissionState.PAUSED
+    db.commit()
     mce_service.pause_mission(mission_id)
-    return {"ok": True}
+    _emit_mission_event(
+        db,
+        mission_id=mission.id,
+        event_type="mission_paused",
+        actor=current_user.username,
+        details={"state": "paused"},
+    )
+    for vid in (mission.assigned_vehicles or []):
+        try:
+            v = simulation_manager.get_vehicle(vid)
+            if v:
+                v.command("hover", {})
+        except Exception:
+            logger.debug("hover on pause failed for %s", vid, exc_info=True)
+    return {"ok": True, "state": mission.state.value}
 
 
 @router.post("/missions/{mission_id}/resume")
@@ -496,8 +633,21 @@ async def resume_mission(
 ):
     mission = _mission_for_user(db, mission_id, current_user)
     _require_mission_control(mission, current_user)
+    if mission.state != MissionState.PAUSED:
+        raise HTTPException(
+            400, f"Only a paused mission can be resumed (state={mission.state.value})"
+        )
+    mission.state = MissionState.EXECUTING
+    db.commit()
     mce_service.resume_mission(mission_id)
-    return {"ok": True}
+    _emit_mission_event(
+        db,
+        mission_id=mission.id,
+        event_type="mission_resumed",
+        actor=current_user.username,
+        details={"state": "executing"},
+    )
+    return {"ok": True, "state": mission.state.value}
 
 
 @router.post("/missions/{mission_id}/abort")
@@ -723,11 +873,12 @@ class DenyBody(BaseModel):
 @router.post("/missions/{mission_id}/deny")
 async def deny_mission(
     mission_id: str,
-    body: DenyBody,
+    body: Optional[DenyBody] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     mission = _mission_for_user(db, mission_id, current_user)
+    reason = (body.reason if body else None) or "Denied by operator"
     if mission.state != MissionState.AWAITING_APPROVAL:
         raise HTTPException(400, f"Mission is not awaiting approval (state={mission.state.value})")
 
@@ -754,20 +905,20 @@ async def deny_mission(
         linked.status = ApprovalStatus.DENIED
         linked.approver_id = current_user.id
         linked.resolved_at = utcnow()
-        linked.reason = body.reason
+        linked.reason = reason
 
     mission.state = MissionState.ABORTED
-    mission.error_message = f"Denied: {body.reason}"
+    mission.error_message = f"Denied: {reason}"
     db.commit()
 
     _emit_mission_event(db,
         mission_id=mission.id,
         event_type="mission_denied",
         actor=current_user.username,
-        details={"reason": body.reason},
+        details={"reason": reason},
     )
 
-    AuditLogger.log("MISSION_DENIED", {"mission_id": mission.id, "reason": body.reason})
+    AuditLogger.log("MISSION_DENIED", {"mission_id": mission.id, "reason": reason})
 
     # Close any open decision chains with the deny outcome
     try:
@@ -779,11 +930,11 @@ async def deny_mission(
                 decision_audit_service.close_chain(
                     db=db,
                     decision_id=chain["decision_id"],
-                    summary=f"Mission denied: {body.reason}",
+                    summary=f"Mission denied: {reason}",
                     payload={
                         "final_state": "aborted",
                         "denied_by": current_user.username,
-                        "reason": body.reason,
+                        "reason": reason,
                     },
                     actor=current_user.username,
                 )

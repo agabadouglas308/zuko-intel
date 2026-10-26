@@ -164,7 +164,16 @@ export default function MissionDetail() {
       }
       fetchMission()
     } catch (e: any) {
-      setError(e?.response?.data?.detail || `${label} failed`)
+      // PCS and vehicle-lock failures return a structured detail object;
+      // render it as text instead of passing an object to React.
+      const detail = e?.response?.data?.detail
+      setError(
+        typeof detail === 'string'
+          ? detail
+          : detail
+            ? JSON.stringify(detail)
+            : `${label} failed`,
+      )
     } finally {
       setBusy(false)
     }

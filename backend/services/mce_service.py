@@ -46,8 +46,9 @@ logger = logging.getLogger("mce.service")
 class MCEService:
     """Background mission executor."""
 
-    def __init__(self, api_base: str = "http://127.0.0.1:8001"):
-        self.api_base = api_base
+    def __init__(self, api_base: Optional[str] = None):
+        from backend.config import settings
+        self.api_base = api_base or settings.MCE_API_BASE
         self.pcs = MissionPCS()
         self.advisor = MissionAdvisor()
         self.deconfliction = DeconflictionEngine(
@@ -69,13 +70,51 @@ class MCEService:
         self._aborted: Dict[str, bool] = {}
         # Timestamp of the last position sample per mission (for debrief track)
         self._last_sample: Dict[str, float] = {}
+        # Vehicle -> mission lease. Prevents two missions flying the same
+        # airframe at the same time (which previously produced 120s
+        # takeoff timeouts on the second mission).
+        self._vehicle_locks: Dict[str, str] = {}
+        self._mission_vehicles: Dict[str, List[str]] = {}
 
     # ------------------------------------------------------------------
     # Lifecycle
     # ------------------------------------------------------------------
+    def lock_conflicts(self, vehicle_ids: List[str]) -> Dict[str, str]:
+        """Return {vehicle_id: mission_id} for vehicles already committed."""
+        return {
+            vid: self._vehicle_locks[vid]
+            for vid in vehicle_ids
+            if vid in self._vehicle_locks
+        }
+
+    def release_mission_locks(self, mission_id: str) -> None:
+        for vid in self._mission_vehicles.pop(mission_id, []):
+            if self._vehicle_locks.get(vid) == mission_id:
+                self._vehicle_locks.pop(vid, None)
+
     def start_mission(self, mission_id: str, token: str) -> bool:
         if mission_id in self._running_missions:
             return False
+
+        # The MCE signs its own token. Make sure the principal behind it
+        # exists (fresh installs and in-process test clients have no
+        # bootstrap lifespan), otherwise every command returns 401.
+        from backend.services.principal_service import ensure_system_principal
+        db = SessionLocal()
+        try:
+            ensure_system_principal(db)
+            mission = db.query(Mission).filter(Mission.id == mission_id).first()
+            vehicle_ids = list(mission.assigned_vehicles or []) if mission else []
+        finally:
+            db.close()
+
+        conflicts = self.lock_conflicts(vehicle_ids)
+        if conflicts:
+            return False
+        for vid in vehicle_ids:
+            self._vehicle_locks[vid] = mission_id
+        self._mission_vehicles[mission_id] = vehicle_ids
+
         # Generate a system token for internal simulator calls
         from backend.routes.auth import create_access_token
         from datetime import timedelta
@@ -365,6 +404,7 @@ class MCEService:
             self._paused.pop(mission_id, None)
             self._aborted.pop(mission_id, None)
             self._last_sample.pop(mission_id, None)
+            self.release_mission_locks(mission_id)
 
     # ------------------------------------------------------------------
     # Per-vehicle sub-plan executor
@@ -650,7 +690,8 @@ class MCEService:
             return False
 
         return await self._wait_for_task_completion(
-            db, mission, task_row, vehicle_id, constraints, token
+            db, mission, task_row, vehicle_id, constraints, token,
+            command=cmd, command_params=cmd_params,
         )
 
     # ------------------------------------------------------------------
@@ -664,6 +705,8 @@ class MCEService:
         vehicle_id: str,
         constraints: Dict[str, Any],
         token: str,
+        command: Optional[str] = None,
+        command_params: Optional[Dict[str, Any]] = None,
     ) -> bool:
         max_wait = 120.0
         elapsed = 0.0
@@ -673,13 +716,37 @@ class MCEService:
 
         heartbeat_interval = 30.0  # write heartbeat every 30s while waiting
         last_heartbeat = 0.0
+        paused_announced = False
 
         while elapsed < max_wait:
             await asyncio.sleep(poll_interval)
-            elapsed += poll_interval
 
             if self._aborted.get(mission.id):
                 return False
+
+            # Operator pause: hold position, stop the task clock, and
+            # re-issue the task command when the operator resumes.
+            if self._paused.get(mission.id):
+                if not paused_announced:
+                    try:
+                        await self._send_vehicle_command(vehicle_id, "hover", {}, token)
+                    except Exception:
+                        logger.debug("hover-on-pause failed", exc_info=True)
+                    self._touch_heartbeat(db, mission.id)
+                    paused_announced = True
+                continue
+
+            if paused_announced:
+                paused_announced = False
+                if command:
+                    try:
+                        await self._send_vehicle_command(
+                            vehicle_id, command, command_params or {}, token
+                        )
+                    except Exception:
+                        logger.debug("resume re-issue failed", exc_info=True)
+
+            elapsed += poll_interval
 
             if elapsed - last_heartbeat > heartbeat_interval:
                 last_heartbeat = elapsed

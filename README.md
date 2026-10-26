@@ -100,8 +100,9 @@ ZukoIntel takes a different position:
 - HTN planner with deterministic task decomposition
 - Four mission templates: `inspect`, `patrol`, `search`, `deliver`
 - Predictive Constraint Solver with battery, geofence, altitude, and health checks
+- **Enforced** pre-flight: blocking violations reject creation (422) and are re-checked at approval and execution; an admin override requires a reason and is audited
 - In-flight re-validation every 2 seconds
-- Automatic pause + LLM mitigation suggestion on constraint violation
+- Pause holds position and stops the task clock; resume re-issues the interrupted command
 - Single-vehicle and multi-vehicle execution (parallel sub-plans via `asyncio.gather`)
 - Live mission event stream over WebSocket
 
@@ -327,6 +328,9 @@ APP_NAME=ZukoIntel
 DEBUG=true
 GROQ_API_KEY=your-groq-key-here
 GROQ_MODEL=mixtral-8x7b-32768
+# Only needed when the backend listens somewhere other than :8001,
+# or when it runs behind a proxy / in a container.
+# MCE_API_BASE=http://127.0.0.1:8001
 ENVEOF
 ```
 
@@ -391,7 +395,8 @@ ZUKO_ADMIN_USER=admin ZUKO_ADMIN_PASSWORD='ChangeMe123' \
 Passwords must be at least 8 characters and contain an uppercase letter, a
 lowercase letter, and a digit — `admin123` is rejected by policy.
 
-Then open **http://localhost:5173** and sign in.
+The backend creates its own `system_mce` service account on first boot, so
+there is no manual step for it. Then open **http://localhost:5173** and sign in.
 
 ---
 
@@ -455,7 +460,7 @@ source venv312/bin/activate
 pytest
 ```
 
-Expected: **588 collected**, with 582–583 passing and 5–6 skipped.
+Expected: **598 collected**, with 593–594 passing and 4–5 skipped.
 
 The suite runs against a throwaway SQLite file at `/tmp/zuko_test.db`, so no
 PostgreSQL or Docker is needed to run it. The skipped tests are environment
@@ -482,6 +487,8 @@ ZukoIntel treats governance as the primary layer, not a bolt-on.
 | **Authentication** | `OAuth2PasswordBearer` + `get_current_user` dependency |
 | **Authorization** | `require_role("admin")` style dependencies; per-tool role permissions |
 | **Approval** | Every mission and every approval-required tool creates an `ApprovalRequest` row |
+| **PCS enforcement** | Blocking violations reject creation, approval, and execution; overrides need an admin, a reason, and an audit event |
+| **Vehicle leasing** | A mission leases its vehicles; a second mission on the same airframe gets 409 until the first reaches a terminal state |
 | **Brute-force protection** | Failed logins are rate-limited per (username, client_ip) |
 | **Sandbox isolation** | Docker with `--network none`, CPU/memory/process/file limits |
 | **Secrets** | `.env` (gitignored); all secrets read via `os.getenv` |

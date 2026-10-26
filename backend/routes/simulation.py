@@ -110,7 +110,7 @@ async def get_telemetry(
 @router.get("/sim/vehicles/{vehicle_id}/telemetry/history")
 async def get_telemetry_history(
     vehicle_id: str,
-    since: float = Query(..., description="Unix timestamp (seconds). Returns snapshots strictly after this."),
+    since: float = Query(0.0, description="Unix timestamp (seconds). Defaults to the whole buffer."),
     current_user: User = Depends(get_current_user),
 ):
     """

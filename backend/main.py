@@ -61,6 +61,21 @@ async def lifespan(app: FastAPI):    # Startup: rehydrate vehicles from DB. Retr
         from backend.services.fleet_service import fleet_service
         return fleet_service.load_all()
 
+    # Reattach MAVLink bridges for vehicles loaded from the DB. Bridges are
+    # created only on vehicle creation, so without this every rehydrated
+    # vehicle reports "no bridge" after a restart.
+    try:
+        attached = 0
+        for vid in simulation_manager.list_vehicles():
+            v = simulation_manager.get_vehicle(vid)
+            if v is not None:
+                await mavlink_service.attach(v)
+                attached += 1
+        if attached:
+            print(f"[startup] Reattached {attached} MAVLink bridge(s)", flush=True)
+    except Exception as e:
+        print(f"[startup] MAVLink reattach failed: {e}", flush=True)
+
     fleet_count = await _with_db_retry("Fleet rehydration", _load_fleets)
     if fleet_count is not None:
         print(f"[startup] Rehydrated {fleet_count} fleets from DB", flush=True)
@@ -104,6 +119,19 @@ async def lifespan(app: FastAPI):    # Startup: rehydrate vehicles from DB. Retr
             f"[startup] Default tenant: {default_t.code} ({default_t.display_name})",
             flush=True,
         )
+
+    def _ensure_principal():
+        from backend.services.principal_service import ensure_system_principal
+        from backend.database import SessionLocal
+        db = SessionLocal()
+        try:
+            return ensure_system_principal(db).username
+        finally:
+            db.close()
+
+    principal = await _with_db_retry("Service principal", _ensure_principal)
+    if principal:
+        print(f"[startup] Service principal ready: {principal}", flush=True)
 
     # Read air-gap mode from environment (must be first — services read it)
     try:

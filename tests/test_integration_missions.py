@@ -22,7 +22,7 @@ async def _make_mission(client, admin_headers, vehicle_id, **overrides):
         "mission_type": "search",
         "parameters": {
             "center": {"x": 0, "y": 0},
-            "width": 200, "height": 200,
+            "width": 40, "height": 40,
             "spacing": 20, "cruise_alt": 30,
         },
         "vehicle_ids": [vehicle_id],

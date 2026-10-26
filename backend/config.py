@@ -27,6 +27,10 @@ class Settings:
     DEBUG: bool = os.getenv("DEBUG", "false").lower() == "true"
     SANDBOX_ENABLED: bool = os.getenv("SANDBOX_ENABLED", "false").lower() in ("1", "true", "yes")
 
+    # Base URL for the MCE's internal vehicle API calls. Defaults to the
+    # development port; override when the backend runs elsewhere.
+    MCE_API_BASE: str = os.getenv("MCE_API_BASE", "http://127.0.0.1:8001")
+
     # Simulation geographic origin
     SIM_ORIGIN_LAT: float = float(os.getenv("SIM_ORIGIN_LAT", "51.5074"))
     SIM_ORIGIN_LNG: float = float(os.getenv("SIM_ORIGIN_LNG", "-0.1278"))

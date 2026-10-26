@@ -26,11 +26,13 @@ class MissionPolicyService:
     HIGH_MIN_DURATION_S = 180        # missions estimated >3 min are higher risk
     HIGH_AIRPORT_PROXIMITY_KM = 3.0  # within 3 km of an airport → high risk
 
-    # Roles authorized per risk level
+    # Roles authorized per risk level. High risk requires a distinct
+    # approver (the requester can never approve their own mission); it
+    # does not require a second admin, so the approver role is usable.
     APPROVERS_BY_RISK = {
         "low": ["admin", "approver"],
         "medium": ["admin", "approver"],
-        "high": ["admin"],  # higher bar for high risk
+        "high": ["admin", "approver"],
     }
 
     def evaluate(
