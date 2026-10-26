@@ -106,9 +106,14 @@ class VehicleSimulator:
         self.drain_landing = 0.03
 
     def tick(self, dt: float):
-        if dt <= 0 or dt > 5.0:
+        if dt <= 0:
             return
+        # Update last_tick BEFORE clamping. If a stalled event loop (slow
+        # external call, debugger pause) produces a huge dt and we simply
+        # return, last_tick stays stale: every later tick also looks huge
+        # and the vehicle freezes forever. Clamp the step instead.
         self.last_tick = time.time()
+        dt = min(dt, 0.5)
 
         # Advance sensor bias random-walks
         self.sensors.tick(dt)
