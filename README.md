@@ -475,6 +475,19 @@ YOLO test skips if it cannot download its sample image.
 
 Runs all four mission types against the simulator, prints a summary for each.
 
+### Clean install (Postgres, production settings)
+
+```bash
+source venv312/bin/activate
+./scripts/verify_clean_install.sh
+```
+
+Drops and recreates a scratch database, migrates it from zero, checks the
+migrated schema against the models, boots with `DEBUG=false` and the
+production config validator, and flies an inspect mission approved by a second
+admin. Pass `CLEAN_DB`, `CLEAN_PORT`, or `KEEP_DB=1` to override its defaults.
+It never touches the development database.
+
 ---
 
 ## Security Model
