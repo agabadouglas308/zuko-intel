@@ -536,9 +536,13 @@ async def approve_mission(
                     db=db,
                     decision_id=chain["decision_id"],
                     node_type=NODE_APPROVAL,
-                    summary=f"Approved by {current_user.username}",
-                    payload={"approver": current_user.username,
-                             "approval_request_id": linked.request_id if linked else None},
+                    summary=f"Approved by {current_user.username} ({current_user.role})",
+                    payload={
+                        "approver": current_user.username,
+                        "role": current_user.role,
+                        "approval_request_id": linked.request_id if linked else None,
+                        "approved_at": utcnow().isoformat(),
+                    },
                     actor=current_user.username,
                 )
     except Exception:

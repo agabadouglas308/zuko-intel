@@ -30,6 +30,7 @@ from backend.models import (
     ApprovalRequest,
     ApprovalStatus,
 )
+from backend.config import settings
 from backend.services.geo_service import geo_service
 from backend.services.perception_service import perception_service
 from backend.services.understanding_service import understanding_service
@@ -44,6 +45,7 @@ from backend.services.decision_audit_service import (
     NODE_POLICY,
     NODE_PLAN,
     NODE_PCS,
+    NODE_APPROVAL,
     NODE_OUTCOME,
 )
 from src.mce.htn.mission_planner import MissionHTNPlanner
@@ -109,12 +111,17 @@ class ReactiveMissionProposer:
         # 2. Assess with merged context
         assessment = understanding_service.assess(event, context=merged_ctx)
 
-        # 3. Evaluate policy
+        # 3. Evaluate policy. Enabling auto-approval is also what activates
+        # the policy's standing-authority ceiling: the ceiling alone is a
+        # declaration, not a licence to fly without a human.
+        policy_ctx = dict(ctx)
+        if settings.AUTO_APPROVE_WITHIN_STANDING_AUTHORITY:
+            policy_ctx["standing_authorization_active"] = True
         try:
             proposal = reaction_policy_service.evaluate(
                 threat_level=assessment["threat_level"],
                 policy_name=policy_name,
-                context=ctx,
+                context=policy_ctx,
             )
         except ReactionPolicyServiceError as e:
             raise ReactiveMissionProposerError(str(e))
@@ -189,6 +196,14 @@ class ReactiveMissionProposer:
                 "default_vehicle_id is required for tier >= 2 responses"
             )
 
+        # The ROE names an action ("intercept_non_kinetic", "contain", ...)
+        # but the response template can only fly an observe/loiter sortie.
+        # Record both so an approver is never told an effector will fire
+        # when none is planned.
+        requested_action = proposal["action"]
+        planned_action, action_note = self._planned_action(proposal)
+        initiator = current_user.username if current_user else "perception_watcher"
+
         # Determine the target position from the event. An event with no
         # fix is rejected rather than guessed; close the chain so the
         # rejection is as auditable as an approval.
@@ -207,7 +222,10 @@ class ReactiveMissionProposer:
             raise
 
         params = {
-            "response_action": proposal["action"],
+            "response_action": planned_action,
+            "requested_action": requested_action,
+            "planned_action": planned_action,
+            "action_note": action_note,
             "target": target,
             "standoff_m": default_standoff_m,
             "loiter_seconds": default_loiter_s,
@@ -219,16 +237,30 @@ class ReactiveMissionProposer:
 
         if decision_id:
             try:
+                tasks_summary = [
+                    {
+                        "order_index": t.get("order_index"),
+                        "task_type": t.get("task_type"),
+                        "parameters": t.get("parameters"),
+                    }
+                    for t in plan
+                ]
                 decision_audit_service.append_node(
                     db=db, decision_id=decision_id, node_type=NODE_PLAN,
                     summary=(
                         f"HTN planned {len(plan)} tasks to "
-                        f"({target['x']:.1f}, {target['y']:.1f}) [{target_source}]"
+                        f"({target['x']:.1f}, {target['y']:.1f}) [{target_source}], "
+                        f"action={planned_action}"
                     ),
                     payload={
                         "task_count": len(plan),
+                        "tasks": tasks_summary,
                         "target": target,
                         "target_source": target_source,
+                        "requested_by": initiator,
+                        "requested_action": requested_action,
+                        "planned_action": planned_action,
+                        "action_note": action_note,
                     },
                 )
             except Exception:
@@ -300,7 +332,7 @@ class ReactiveMissionProposer:
         # Create the mission. System-initiated proposals (the perception
         # watcher) must still belong to a tenant, or no human can load or
         # approve them — _mission_for_user filters by tenant.
-        created_by = current_user.username if current_user else "perception_watcher"
+        created_by = initiator
         tenant_id = current_user.tenant_id if current_user else None
         if current_user is not None:
             requester_id = current_user.id
@@ -318,13 +350,26 @@ class ReactiveMissionProposer:
             except Exception:
                 logger.exception("Could not resolve default tenant for reactive mission")
 
+        # Standing authority is advisory unless explicitly enabled: a
+        # policy saying "tier 2 is pre-authorized" does not, on its own,
+        # let the platform fly without a human.
+        auto_approve = bool(
+            settings.AUTO_APPROVE_WITHIN_STANDING_AUTHORITY
+            and proposal.get("standing_authorized")
+        )
+        approval_requirement = "standing_authority" if auto_approve else "human"
+
         mission_id = str(uuid.uuid4())
         mission = Mission(
             id=mission_id,
             name=f"Response: {event.object_class} @ {event.sensor_id}",
             mission_type=MissionType.RESPONSE,
-            objective=f"Respond to {event.object_class} detection from {event.sensor_id}",
-            state=MissionState.AWAITING_APPROVAL,
+            objective=(
+                f"{planned_action.title()} response to {event.object_class} "
+                f"detection from {event.sensor_id}"
+            ),
+            state=MissionState.APPROVED if auto_approve else MissionState.AWAITING_APPROVAL,
+            approved_by="standing_authority" if auto_approve else None,
             plan=plan,
             constraints=constraints,
             assigned_vehicles=[default_vehicle_id],
@@ -338,41 +383,89 @@ class ReactiveMissionProposer:
         # Link the event to the mission
         perception_service.link_to_mission(db, event.id, mission.id)
 
-        # Reactive missions go through the same approval workflow as
-        # operator-created ones: a request row, role metadata and an event.
         risk_level = "high" if int(proposal["tier"]) >= 4 else "medium"
-        approval_request_id = str(uuid.uuid4())
-        approval = ApprovalRequest(
-            request_id=approval_request_id,
-            requester_id=requester_id,
-            action_type="mission_launch",
-            action_details={
+        approval_request_id = None
+        if auto_approve:
+            db.add(MissionEvent(
+                mission_id=mission.id,
+                event_type="auto_approved_standing_authority",
+                actor="standing_authority",
+                details={
+                    "policy_name": proposal["policy_name"],
+                    "tier": int(proposal["tier"]),
+                    "tier_name": proposal["tier_name"],
+                    "authority": proposal["authority"],
+                    "planned_action": planned_action,
+                },
+            ))
+            db.commit()
+            AuditLogger.log("REACTIVE_AUTO_APPROVED", {
+                "event_id": event.id,
                 "mission_id": mission.id,
-                "mission_name": mission.name,
-                "risk_level": risk_level,
-                "reasons": proposal["reasons"] + assessment["reasons"],
-                "approver_roles": ["admin", "approver"],
-                "source": "reactive",
+                "policy_name": proposal["policy_name"],
                 "tier": int(proposal["tier"]),
-                "tier_name": proposal["tier_name"],
-            },
-            status=ApprovalStatus.PENDING,
-        )
-        db.add(approval)
-        db.commit()
+                "planned_action": planned_action,
+            })
+            if decision_id:
+                try:
+                    decision_audit_service.append_node(
+                        db=db, decision_id=decision_id, node_type=NODE_APPROVAL,
+                        summary=(
+                            f"Auto-approved under standing authority "
+                            f"(tier {proposal['tier']})"
+                        ),
+                        payload={
+                            "approval": "standing_authority",
+                            "authority": proposal["authority"],
+                            "tier": int(proposal["tier"]),
+                            "planned_action": planned_action,
+                        },
+                        actor="standing_authority",
+                    )
+                except Exception:
+                    logger.exception("Failed to append auto-approval node")
+        else:
+            # Reactive missions go through the same approval workflow as
+            # operator-created ones: a request row, role metadata and an
+            # event, so they appear in /approval/pending.
+            approval_request_id = str(uuid.uuid4())
+            approval = ApprovalRequest(
+                request_id=approval_request_id,
+                requester_id=requester_id,
+                action_type="mission_launch",
+                action_details={
+                    "mission_id": mission.id,
+                    "mission_name": mission.name,
+                    "risk_level": risk_level,
+                    "reasons": proposal["reasons"] + assessment["reasons"],
+                    "approver_roles": ["admin", "approver"],
+                    "source": "reactive",
+                    "tier": int(proposal["tier"]),
+                    "tier_name": proposal["tier_name"],
+                    "authority": proposal["authority"],
+                    "requested_action": requested_action,
+                    "planned_action": planned_action,
+                    "action_note": action_note,
+                },
+                status=ApprovalStatus.PENDING,
+            )
+            db.add(approval)
+            db.commit()
 
-        db.add(MissionEvent(
-            mission_id=mission.id,
-            event_type="approval_requested",
-            actor="system",
-            details={
-                "approval_request_id": approval_request_id,
-                "risk_level": risk_level,
-                "reasons": proposal["reasons"] + assessment["reasons"],
-                "source": "reactive",
-            },
-        ))
-        db.commit()
+            db.add(MissionEvent(
+                mission_id=mission.id,
+                event_type="approval_requested",
+                actor="system",
+                details={
+                    "approval_request_id": approval_request_id,
+                    "risk_level": risk_level,
+                    "reasons": proposal["reasons"] + assessment["reasons"],
+                    "source": "reactive",
+                    "requested_action": requested_action,
+                    "planned_action": planned_action,
+                },
+            ))
+            db.commit()
 
         # Update the decision chain with the mission_id
         if decision_id:
@@ -427,6 +520,10 @@ class ReactiveMissionProposer:
                 "task_count": len(plan),
                 "tenant_id": mission.tenant_id,
                 "approval_request_id": approval_request_id,
+                "approval_requirement": approval_requirement,
+                "requested_action": requested_action,
+                "planned_action": planned_action,
+                "action_note": action_note,
                 "target": target,
                 "target_source": target_source,
             },
@@ -434,6 +531,30 @@ class ReactiveMissionProposer:
             "reasons": proposal["reasons"] + assessment["reasons"],
             "pcs_result": pcs_result,
         }
+
+    # ------------------------------------------------------------------
+    _PLANNED_ACTION_BY_TIER = {
+        0: "observe", 1: "observe", 2: "follow", 3: "observe",
+        4: "observe", 5: "observe", 6: "observe", 7: "observe",
+    }
+
+    def _planned_action(self, proposal) -> tuple:
+        """Map the ROE's requested action to what the plan will actually fly.
+
+        The response template is observe/follow only: it never releases an
+        effector. Saying so explicitly keeps an approver from believing a
+        non-kinetic intercept is queued when the aircraft will simply hold
+        a standoff orbit.
+        """
+        tier = int(proposal["tier"])
+        planned = self._PLANNED_ACTION_BY_TIER.get(tier, "observe")
+        requested = proposal["action"]
+        if planned == requested:
+            return planned, ""
+        return planned, (
+            f"ROE proposes '{requested}' (tier {tier}); the response "
+            f"template plans '{planned}' and releases no effector"
+        )
 
     # ------------------------------------------------------------------
     def _resolve_target(self, event) -> tuple:

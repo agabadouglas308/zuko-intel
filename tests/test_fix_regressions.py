@@ -279,6 +279,7 @@ async def test_watcher_proposal_is_tenant_scoped_and_approvable(
     approval_nodes = [n for n in r.json()["nodes"] if n["node_type"] == "approval"]
     assert approval_nodes, "approval node missing from chain"
     assert approval_nodes[0]["payload"]["approval_request_id"] == mission["approval_request_id"]
+    assert approval_nodes[0]["payload"]["role"] == "admin"
 
 
 async def test_wgs84_event_targets_converted_coordinates(client, admin_headers):
@@ -336,3 +337,123 @@ async def test_proposal_without_position_is_rejected(client, admin_headers):
     )
     assert r.status_code == 400, r.text
     assert "position fix" in r.text
+
+
+async def _unknown_event(client, headers):
+    """Drone + high confidence, no hostile context => unknown, tier 2."""
+    payload = {
+        "sensor_id": f"FX-UNK-{uuid.uuid4().hex[:4]}",
+        "sensor_type": "camera",
+        "object_class": "drone",
+        "confidence": 0.95,
+        "local_x": 5.0,
+        "local_y": 5.0,
+        "local_z": 20.0,
+    }
+    r = await client.post("/perception/events", json=payload, headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_reactive_reports_requested_and_planned_action(client, admin_headers):
+    """The ROE may request an intercept; the plan must say what it will fly."""
+    vid = await _vehicle(client, admin_headers)
+    event = await _hostile_event(client, admin_headers)
+
+    r = await client.post(
+        "/reactive/propose",
+        json={"event_id": event["id"], "default_vehicle_id": vid},
+        headers=admin_headers,
+    )
+    assert r.status_code == 200, r.text
+    mission = r.json()["mission"]
+
+    assert mission["requested_action"] == "intercept_non_kinetic"
+    assert mission["planned_action"] == "observe"
+    assert mission["action_note"]
+    assert mission["approval_requirement"] == "human"
+
+    # The approval queue must carry the same distinction.
+    r = await client.get("/approval/pending", headers=admin_headers)
+    linked = [p for p in r.json()
+              if (p.get("action_details") or {}).get("mission_id") == mission["id"]]
+    assert linked
+    details = linked[0]["action_details"]
+    assert details["requested_action"] == "intercept_non_kinetic"
+    assert details["planned_action"] == "observe"
+    assert details["authority"] == "approver_commander"
+
+
+async def test_chain_plan_payload_has_tasks_and_initiator(client, admin_headers):
+    vid = await _vehicle(client, admin_headers)
+    event = await _hostile_event(client, admin_headers)
+    r = await client.post(
+        "/reactive/propose",
+        json={"event_id": event["id"], "default_vehicle_id": vid},
+        headers=admin_headers,
+    )
+    mid = r.json()["mission"]["id"]
+
+    r = await client.get(f"/decision-audit/chains?mission_id={mid}", headers=admin_headers)
+    did = r.json()["items"][0]["decision_id"]
+    r = await client.get(f"/decision-audit/chains/{did}", headers=admin_headers)
+    plan = [n for n in r.json()["nodes"] if n["node_type"] == "plan"][-1]
+    payload = plan["payload"]
+    assert len(payload["tasks"]) >= 1
+    assert payload["requested_by"] == "test_admin"
+    assert payload["requested_action"] == "intercept_non_kinetic"
+    assert payload["planned_action"] == "observe"
+
+
+async def test_standing_authority_is_advisory_by_default(client, admin_headers):
+    """A tier-2 proposal is within standing authority, but still needs a human."""
+    vid = await _vehicle(client, admin_headers)
+    event = await _unknown_event(client, admin_headers)
+
+    r = await client.post(
+        "/reactive/propose",
+        json={"event_id": event["id"], "policy_name": "border_security",
+              "default_vehicle_id": vid},
+        headers=admin_headers,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    # The policy declares a ceiling, but it is not active by default.
+    assert body["proposal"]["standing_authorized"] is False
+    assert body["mission"]["approval_requirement"] == "human"
+    assert body["mission"]["state"] == "awaiting_approval"
+    assert body["mission"]["approval_request_id"]
+
+
+async def test_standing_authority_can_auto_approve_when_enabled(
+    client, admin_headers, monkeypatch
+):
+    from backend.config import settings
+
+    monkeypatch.setattr(settings, "AUTO_APPROVE_WITHIN_STANDING_AUTHORITY", True)
+
+    vid = await _vehicle(client, admin_headers)
+    event = await _unknown_event(client, admin_headers)
+    r = await client.post(
+        "/reactive/propose",
+        json={"event_id": event["id"], "policy_name": "border_security",
+              "default_vehicle_id": vid},
+        headers=admin_headers,
+    )
+    assert r.status_code == 200, r.text
+    mission = r.json()["mission"]
+    assert mission["approval_requirement"] == "standing_authority"
+    assert mission["state"] == "approved"
+    assert mission["approval_request_id"] is None
+
+    # The chain records who approved it, and the timeline explains why.
+    r = await client.get(f"/decision-audit/chains?mission_id={mission['id']}",
+                         headers=admin_headers)
+    did = r.json()["items"][0]["decision_id"]
+    r = await client.get(f"/decision-audit/chains/{did}", headers=admin_headers)
+    approvals = [n for n in r.json()["nodes"] if n["node_type"] == "approval"]
+    assert approvals and approvals[0]["actor"] == "standing_authority"
+
+    r = await client.get(f"/missions/{mission['id']}/events", headers=admin_headers)
+    types = [e["event_type"] for e in r.json()]
+    assert "auto_approved_standing_authority" in types

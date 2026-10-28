@@ -129,6 +129,12 @@ ZukoIntel takes a different position:
   (strictest)
 - Decision audit chains link perception → understanding → proposed action →
   authorization → outcome
+- Response plans record the ROE's **requested** action separately from the
+  **planned** action; the template is observe/follow only and never releases an
+  effector implicitly
+- Standing authority is advisory by default: set
+  `AUTO_APPROVE_WITHIN_STANDING_AUTHORITY=true` to let tier-2 responses
+  auto-approve (audited as `standing_authority`)
 
 ### Agent & Sandbox
 - Tool registry with GROQ-based intent interpretation
@@ -460,7 +466,7 @@ source venv312/bin/activate
 pytest
 ```
 
-Expected: **601 collected**, with 596–597 passing and 4–5 skipped.
+Expected: **605 collected**, with 600–601 passing and 4–5 skipped.
 
 The suite runs against a throwaway SQLite file at `/tmp/zuko_test.db`, so no
 PostgreSQL or Docker is needed to run it. The skipped tests are environment

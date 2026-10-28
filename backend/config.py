@@ -31,6 +31,16 @@ class Settings:
     # development port; override when the backend runs elsewhere.
     MCE_API_BASE: str = os.getenv("MCE_API_BASE", "http://127.0.0.1:8001")
 
+    # Reactive responses within a policy's standing authority may be
+    # auto-approved instead of waiting for a human. Off by default.
+    # Enabling it also activates the policy's standing-authority ceiling
+    # for proposals (standing_authorization_active); the ceiling alone is
+    # a declaration, not a licence to fly without a human.
+    AUTO_APPROVE_WITHIN_STANDING_AUTHORITY: bool = (
+        os.getenv("AUTO_APPROVE_WITHIN_STANDING_AUTHORITY", "false").lower()
+        in ("1", "true", "yes")
+    )
+
     # Simulation geographic origin
     SIM_ORIGIN_LAT: float = float(os.getenv("SIM_ORIGIN_LAT", "51.5074"))
     SIM_ORIGIN_LNG: float = float(os.getenv("SIM_ORIGIN_LNG", "-0.1278"))
