@@ -65,6 +65,9 @@ class MCEService:
         # per mission. Updated on every telemetry poll, used by the
         # comms-loss policy.
         self._last_comms: Dict[str, Dict[str, float]] = {}
+        # (mission, vehicle, action) already logged, so a persistent
+        # outage does not emit an event every poll.
+        self._comms_lost_logged: set = set()
         self._running_missions: Dict[str, asyncio.Task] = {}
         self._paused: Dict[str, bool] = {}
         self._aborted: Dict[str, bool] = {}
@@ -404,6 +407,8 @@ class MCEService:
             self._paused.pop(mission_id, None)
             self._aborted.pop(mission_id, None)
             self._last_sample.pop(mission_id, None)
+            for key in [k for k in self._comms_lost_logged if k[0] == mission_id]:
+                self._comms_lost_logged.discard(key)
             self.release_mission_locks(mission_id)
 
     # ------------------------------------------------------------------
@@ -754,7 +759,9 @@ class MCEService:
 
             telemetry = await self._get_telemetry(vehicle_id, token)
             if telemetry is None:
-                # Comms loss — check the fleet's policy before giving up
+                # Comms loss — check the fleet's policy before giving up.
+                # One missed poll is not an outage: the method anchors a
+                # grace clock and only acts after the policy timeout.
                 await self._check_comms_loss(db, mission, vehicle_id, token)
                 continue
             # Good telemetry — record the timestamp
@@ -901,9 +908,79 @@ class MCEService:
                 r = await client.get(url, headers=headers)
                 if r.status_code == 200:
                     return r.json()
+                logger.warning(
+                    "Telemetry fetch for %s returned HTTP %s", vehicle_id, r.status_code
+                )
         except Exception as e:
-            logger.error("Telemetry fetch failed: %s", e)
+            logger.warning("Telemetry fetch failed for %s: %s", vehicle_id, e)
         return None
+
+    # ------------------------------------------------------------------
+    # Comms-loss policy
+    # ------------------------------------------------------------------
+    # Fallback grace window when the vehicle is not in a fleet with an
+    # explicit policy. A single missed poll (or one slow request) must not
+    # abort a mission.
+    COMMS_GRACE_S = 15.0
+
+    def _comms_policy_for(self, vehicle_id: str):
+        """Return the fleet's comms-loss policy for a vehicle, if any."""
+        try:
+            for fleet in fleet_registry.all():
+                if fleet.comms_loss_policy and fleet.get_member(vehicle_id):
+                    return fleet.comms_loss_policy
+        except Exception:
+            logger.exception("Fleet policy lookup failed for %s", vehicle_id)
+        return None
+
+    async def _check_comms_loss(self, db: Session, mission, vehicle_id: str, token: str) -> None:
+        """Apply the comms-loss policy. Returns None; raises on terminal action."""
+        now = time.time()
+        last = self._last_comms.setdefault(mission.id, {}).get(vehicle_id)
+        if last is None:
+            # First failed poll: start the clock instead of failing instantly.
+            self._last_comms[mission.id][vehicle_id] = now
+            return
+
+        policy = self._comms_policy_for(vehicle_id)
+        timeout = float(policy.timeout_s) if policy else self.COMMS_GRACE_S
+        elapsed = now - last
+        if elapsed < timeout:
+            return
+
+        action = policy.action if policy else "continue"
+        key = (mission.id, vehicle_id, action)
+        if key not in self._comms_lost_logged:
+            self._comms_lost_logged.add(key)
+            self._log_event(db, mission.id, "comms_lost", "system", {
+                "vehicle_id": vehicle_id,
+                "seconds_since_last_telemetry": round(elapsed, 1),
+                "policy_action": action,
+                "policy_source": "fleet" if policy else "default",
+            })
+            AuditLogger.log("COMMS_LOST", {
+                "mission_id": mission.id,
+                "vehicle_id": vehicle_id,
+                "seconds": round(elapsed, 1),
+                "action": action,
+            })
+
+        if action == "hold":
+            try:
+                await self._send_vehicle_command(vehicle_id, "hover", {}, token)
+            except Exception:
+                logger.warning("hover-on-comms-loss failed for %s", vehicle_id, exc_info=True)
+            return
+        if action in ("rtl", "land"):
+            try:
+                await self._send_vehicle_command(vehicle_id, action, {}, token)
+            except Exception:
+                logger.warning("%s-on-comms-loss failed for %s", action, vehicle_id, exc_info=True)
+            raise RuntimeError(
+                f"Comms lost with vehicle {vehicle_id} for {elapsed:.0f}s; "
+                f"{action.upper()} commanded by fleet policy"
+            )
+        # action == "continue": keep waiting; the task timeout still applies.
 
     def _log_event(self, db: Session, mission_id: str, event_type: str,
                    actor: str, details: Dict[str, Any]):
