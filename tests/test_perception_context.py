@@ -132,6 +132,11 @@ async def test_reassessment_preserves_context(client, admin_headers):
         "sensor_type": "camera",
         "object_class": "drone",
         "confidence": 0.95,
+        # A response mission needs a position fix; without one the
+        # proposer now refuses rather than guessing the origin.
+        "local_x": 5.0,
+        "local_y": 5.0,
+        "local_z": 20.0,
         "context": {
             "is_daylight": False,
             "site_zone": "restricted",

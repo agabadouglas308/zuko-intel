@@ -201,3 +201,138 @@ async def test_telemetry_history_since_is_optional(client, admin_headers):
     r = await client.get(f"/sim/vehicles/{vid}/telemetry/history", headers=admin_headers)
     assert r.status_code == 200, r.text
     assert "items" in r.json()
+
+
+# ---------------------------------------------------------------------------
+# Reactive (perception -> response) path
+# ---------------------------------------------------------------------------
+
+_HOSTILE_CONTEXT = {
+    "site_zone": "restricted",
+    "is_daylight": False,
+    "patrol_window_active": False,
+    "baseline_speed_mps": 5.0,
+    "repeat_offender": True,
+}
+
+
+async def _hostile_event(client, headers, **overrides):
+    payload = {
+        "sensor_id": f"FX-CAM-{uuid.uuid4().hex[:4]}",
+        "sensor_type": "camera",
+        "object_class": "drone",
+        "confidence": 0.95,
+        "local_x": 10.0,
+        "local_y": 20.0,
+        "local_z": 40.0,
+        "speed_mps": 15.0,
+        "context": dict(_HOSTILE_CONTEXT),
+    }
+    payload.update(overrides)
+    r = await client.post("/perception/events", json=payload, headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_watcher_proposal_is_tenant_scoped_and_approvable(
+    client, admin_headers, second_admin_headers
+):
+    """System-initiated proposals must be visible to humans and queued."""
+    vid = await _vehicle(client, admin_headers)
+    event = await _hostile_event(client, admin_headers)
+
+    from backend.database import SessionLocal
+    from backend.services.reactive_mission_proposer import reactive_mission_proposer
+
+    db = SessionLocal()
+    try:
+        result = reactive_mission_proposer.propose(
+            db=db,
+            event_id=event["id"],
+            policy_name="critical_infrastructure",
+            current_user=None,          # exactly how the watcher calls it
+            default_vehicle_id=vid,
+        )
+    finally:
+        db.close()
+
+    mission = result["mission"]
+    assert mission, result
+    assert mission["tenant_id"], "watcher mission must be tenant-scoped"
+    assert mission["approval_request_id"]
+
+    mid = mission["id"]
+    r = await client.get(f"/missions/{mid}", headers=admin_headers)
+    assert r.status_code == 200, "watcher mission is invisible to its tenant admin"
+
+    r = await client.get("/approval/pending", headers=admin_headers)
+    pending_ids = [x["request_id"] for x in r.json()]
+    assert mission["approval_request_id"] in pending_ids
+
+    r = await client.post(f"/missions/{mid}/approve", headers=second_admin_headers)
+    assert r.status_code == 200, r.text
+
+    # The decision chain's approval node must carry the real request id.
+    r = await client.get(f"/decision-audit/chains?mission_id={mid}", headers=admin_headers)
+    did = r.json()["items"][0]["decision_id"]
+    r = await client.get(f"/decision-audit/chains/{did}", headers=admin_headers)
+    approval_nodes = [n for n in r.json()["nodes"] if n["node_type"] == "approval"]
+    assert approval_nodes, "approval node missing from chain"
+    assert approval_nodes[0]["payload"]["approval_request_id"] == mission["approval_request_id"]
+
+
+async def test_wgs84_event_targets_converted_coordinates(client, admin_headers):
+    """A lat/lng-only fix must be converted, not defaulted to the origin."""
+    vid = await _vehicle(client, admin_headers)
+    lat, lng, alt = 51.5084, -0.1278, 60.0
+    payload = {
+        "sensor_id": f"FX-WGS-{uuid.uuid4().hex[:4]}",
+        "sensor_type": "camera",
+        "object_class": "drone",
+        "confidence": 0.95,
+        "lat": lat, "lng": lng, "alt_msl": alt,
+        "speed_mps": 15.0,
+        "context": dict(_HOSTILE_CONTEXT),
+    }
+    r = await client.post("/perception/events", json=payload, headers=admin_headers)
+    assert r.status_code == 200, r.text
+    event = r.json()
+
+    r = await client.post(
+        "/reactive/propose",
+        json={"event_id": event["id"], "default_vehicle_id": vid},
+        headers=admin_headers,
+    )
+    assert r.status_code == 200, r.text
+    mission = r.json()["mission"]
+    assert mission["target_source"] == "wgs84_to_local"
+
+    from backend.services.geo_service import geo_service
+
+    expected = geo_service.global_to_local(lat, lng, alt)
+    assert abs(mission["target"]["x"] - expected["x"]) < 1e-6
+    assert abs(mission["target"]["y"] - expected["y"]) < 1e-6
+    assert abs(mission["target"]["y"]) > 50, "converted target collapsed to the origin"
+
+
+async def test_proposal_without_position_is_rejected(client, admin_headers):
+    vid = await _vehicle(client, admin_headers)
+    payload = {
+        "sensor_id": f"FX-NOFIX-{uuid.uuid4().hex[:4]}",
+        "sensor_type": "camera",
+        "object_class": "drone",
+        "confidence": 0.95,
+        "speed_mps": 15.0,
+        "context": dict(_HOSTILE_CONTEXT),
+    }
+    r = await client.post("/perception/events", json=payload, headers=admin_headers)
+    assert r.status_code == 200, r.text
+    event = r.json()
+
+    r = await client.post(
+        "/reactive/propose",
+        json={"event_id": event["id"], "default_vehicle_id": vid},
+        headers=admin_headers,
+    )
+    assert r.status_code == 400, r.text
+    assert "position fix" in r.text

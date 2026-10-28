@@ -27,7 +27,10 @@ from backend.models import (
     MissionState,
     MissionType,
     User,
+    ApprovalRequest,
+    ApprovalStatus,
 )
+from backend.services.geo_service import geo_service
 from backend.services.perception_service import perception_service
 from backend.services.understanding_service import understanding_service
 from backend.services.reaction_policy_service import (
@@ -186,12 +189,22 @@ class ReactiveMissionProposer:
                 "default_vehicle_id is required for tier >= 2 responses"
             )
 
-        # Determine the target position from the event
-        target = {
-            "x": float(event.local_x or 0.0),
-            "y": float(event.local_y or 0.0),
-            "z": float(event.local_z or 0.0),
-        }
+        # Determine the target position from the event. An event with no
+        # fix is rejected rather than guessed; close the chain so the
+        # rejection is as auditable as an approval.
+        try:
+            target, target_source = self._resolve_target(event)
+        except ReactiveMissionProposerError as e:
+            if decision_id:
+                try:
+                    decision_audit_service.close_chain(
+                        db=db, decision_id=decision_id,
+                        summary="Response rejected: no position fix",
+                        payload={"rejected": "no_position_fix", "reason": str(e)},
+                    )
+                except Exception:
+                    logger.exception("Failed to close chain on missing position fix")
+            raise
 
         params = {
             "response_action": proposal["action"],
@@ -208,8 +221,15 @@ class ReactiveMissionProposer:
             try:
                 decision_audit_service.append_node(
                     db=db, decision_id=decision_id, node_type=NODE_PLAN,
-                    summary=f"HTN planned {len(plan)} tasks",
-                    payload={"task_count": len(plan)},
+                    summary=(
+                        f"HTN planned {len(plan)} tasks to "
+                        f"({target['x']:.1f}, {target['y']:.1f}) [{target_source}]"
+                    ),
+                    payload={
+                        "task_count": len(plan),
+                        "target": target,
+                        "target_source": target_source,
+                    },
                 )
             except Exception:
                 logger.exception("Failed to append plan node")
@@ -277,7 +297,27 @@ class ReactiveMissionProposer:
                 "pcs_result": pcs_result,
             }
 
-        # Create the mission
+        # Create the mission. System-initiated proposals (the perception
+        # watcher) must still belong to a tenant, or no human can load or
+        # approve them — _mission_for_user filters by tenant.
+        created_by = current_user.username if current_user else "perception_watcher"
+        tenant_id = current_user.tenant_id if current_user else None
+        if current_user is not None:
+            requester_id = current_user.id
+        else:
+            # The approval queue inner-joins the requester to a real user
+            # and filters by tenant, so a bare string would make the
+            # request invisible. Attribute it to the service principal.
+            from backend.services.principal_service import ensure_system_principal
+            requester_id = ensure_system_principal(db).id
+        if tenant_id is None:
+            try:
+                from backend.services.tenant_service import tenant_service
+                default_tenant = tenant_service.ensure_default(db)
+                tenant_id = default_tenant.id if default_tenant else None
+            except Exception:
+                logger.exception("Could not resolve default tenant for reactive mission")
+
         mission_id = str(uuid.uuid4())
         mission = Mission(
             id=mission_id,
@@ -288,8 +328,8 @@ class ReactiveMissionProposer:
             plan=plan,
             constraints=constraints,
             assigned_vehicles=[default_vehicle_id],
-            created_by=(current_user.username if current_user else "system"),
-            tenant_id=(current_user.tenant_id if current_user else None),
+            created_by=created_by,
+            tenant_id=tenant_id,
         )
         db.add(mission)
         db.commit()
@@ -297,6 +337,42 @@ class ReactiveMissionProposer:
 
         # Link the event to the mission
         perception_service.link_to_mission(db, event.id, mission.id)
+
+        # Reactive missions go through the same approval workflow as
+        # operator-created ones: a request row, role metadata and an event.
+        risk_level = "high" if int(proposal["tier"]) >= 4 else "medium"
+        approval_request_id = str(uuid.uuid4())
+        approval = ApprovalRequest(
+            request_id=approval_request_id,
+            requester_id=requester_id,
+            action_type="mission_launch",
+            action_details={
+                "mission_id": mission.id,
+                "mission_name": mission.name,
+                "risk_level": risk_level,
+                "reasons": proposal["reasons"] + assessment["reasons"],
+                "approver_roles": ["admin", "approver"],
+                "source": "reactive",
+                "tier": int(proposal["tier"]),
+                "tier_name": proposal["tier_name"],
+            },
+            status=ApprovalStatus.PENDING,
+        )
+        db.add(approval)
+        db.commit()
+
+        db.add(MissionEvent(
+            mission_id=mission.id,
+            event_type="approval_requested",
+            actor="system",
+            details={
+                "approval_request_id": approval_request_id,
+                "risk_level": risk_level,
+                "reasons": proposal["reasons"] + assessment["reasons"],
+                "source": "reactive",
+            },
+        ))
+        db.commit()
 
         # Update the decision chain with the mission_id
         if decision_id:
@@ -349,11 +425,45 @@ class ReactiveMissionProposer:
                 "mission_type": mission.mission_type.value,
                 "assigned_vehicles": mission.assigned_vehicles,
                 "task_count": len(plan),
+                "tenant_id": mission.tenant_id,
+                "approval_request_id": approval_request_id,
+                "target": target,
+                "target_source": target_source,
             },
             "requires_operator_attention": True,
             "reasons": proposal["reasons"] + assessment["reasons"],
             "pcs_result": pcs_result,
         }
+
+    # ------------------------------------------------------------------
+    def _resolve_target(self, event) -> tuple:
+        """Resolve the response target from the event's position fix.
+
+        Prefer the sensor's local NED frame. Fall back to converting
+        WGS-84 through the configured simulation origin. Never default to
+        (0, 0): that silently sends the aircraft to the map origin.
+        """
+        if event.local_x is not None and event.local_y is not None:
+            return (
+                {
+                    "x": float(event.local_x),
+                    "y": float(event.local_y),
+                    "z": float(event.local_z or 0.0),
+                },
+                "local_ned",
+            )
+        if event.lat is not None and event.lng is not None:
+            loc = geo_service.global_to_local(
+                float(event.lat), float(event.lng), float(event.alt_msl or 0.0)
+            )
+            return (
+                {"x": loc["x"], "y": loc["y"], "z": loc["z"]},
+                "wgs84_to_local",
+            )
+        raise ReactiveMissionProposerError(
+            f"Event {event.id} has no position fix (local NED or WGS-84); "
+            "refusing to plan a response at a guessed location."
+        )
 
     # ------------------------------------------------------------------
     def _vehicle_telemetry(self, vehicle_id: str) -> Dict[str, Any]:

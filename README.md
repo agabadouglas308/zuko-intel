@@ -460,7 +460,7 @@ source venv312/bin/activate
 pytest
 ```
 
-Expected: **598 collected**, with 593–594 passing and 4–5 skipped.
+Expected: **601 collected**, with 596–597 passing and 4–5 skipped.
 
 The suite runs against a throwaway SQLite file at `/tmp/zuko_test.db`, so no
 PostgreSQL or Docker is needed to run it. The skipped tests are environment
