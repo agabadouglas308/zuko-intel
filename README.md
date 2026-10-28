@@ -108,7 +108,7 @@ ZukoIntel takes a different position:
 
 ### Governance & Security
 - JWT authentication with password hashing (PBKDF2-SHA256)
-- Role-based access control (admin, operator, approver)
+- Role-based access control (admin, operator, approver, commander)
 - Login rate limiting (5 failures → 15-minute lockout)
 - Human-in-the-loop approval workflow (pending → approved/denied)
 - Full audit trail in PostgreSQL and JSONL
@@ -129,6 +129,17 @@ ZukoIntel takes a different position:
   (strictest)
 - Decision audit chains link perception → understanding → proposed action →
   authorization → outcome
+- Multi-signature approvals: tiers 4/5 require 1 `approver`/`commander`, tier 6
+  requires `TIER6_REQUIRED_SIGNATURES` commander signatures (default 1; set 2+
+  for dual control); a deny is an immediate veto and tiers 5–6 cannot be signed
+  by the requester
+- Request a higher tier from the API with `constraints.authorization_tier`
+  (0–7); tiers ≥5 need an admin/commander requester and dictate the signature
+  requirements. Commanders may also execute/pause/abort missions.
+- Effector release is a separate governed action per effect: it needs its own
+  commander approval, passes declared-effector / range / tier / prohibition
+  checks, and terminates in the dry-run adapter unless
+  `EFFECTOR_HARDWARE_ENABLED=true` and a reviewed adapter is registered
 - Response plans record the ROE's **requested** action separately from the
   **planned** action; the template is observe/follow only and never releases an
   effector implicitly
@@ -466,7 +477,7 @@ source venv312/bin/activate
 pytest
 ```
 
-Expected: **605 collected**, with 600–601 passing and 4–5 skipped.
+Expected: **617 collected**, with 612–613 passing and 4–5 skipped.
 
 The suite runs against a throwaway SQLite file at `/tmp/zuko_test.db`, so no
 PostgreSQL or Docker is needed to run it. The skipped tests are environment

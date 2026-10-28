@@ -87,7 +87,7 @@ async def test_decision_chain_grows_through_pipeline(client, admin_headers):
     assert chain["mission_id"] == mission_id
 
 
-async def test_approval_appends_node(client, admin_headers, approver_headers):
+async def test_approval_appends_node(client, admin_headers, commander_headers):
     vid = await _make_vehicle(client, admin_headers)
     ev = await _ingest_hostile_event(client, admin_headers)
 
@@ -116,7 +116,7 @@ async def test_approval_appends_node(client, admin_headers, approver_headers):
 
     # Approve the mission
     r = await client.post(f"/missions/{mission_id}/approve",
-                          headers=approver_headers)
+                          headers=commander_headers)
     assert r.status_code == 200
 
     # Node count should have grown by at least one (the approval node)

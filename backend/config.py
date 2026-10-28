@@ -31,6 +31,11 @@ class Settings:
     # development port; override when the backend runs elsewhere.
     MCE_API_BASE: str = os.getenv("MCE_API_BASE", "http://127.0.0.1:8001")
 
+    # Signatures required for a tier-6 mission. Development default is 1
+    # (the single commander account); set 2+ to restore dual control for a
+    # customer deployment without a code change.
+    TIER6_REQUIRED_SIGNATURES: int = int(os.getenv("TIER6_REQUIRED_SIGNATURES", "1"))
+
     # Reactive responses within a policy's standing authority may be
     # auto-approved instead of waiting for a human. Off by default.
     # Enabling it also activates the policy's standing-authority ceiling

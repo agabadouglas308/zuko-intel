@@ -235,7 +235,7 @@ async def _hostile_event(client, headers, **overrides):
 
 
 async def test_watcher_proposal_is_tenant_scoped_and_approvable(
-    client, admin_headers, second_admin_headers
+    client, admin_headers, commander_headers
 ):
     """System-initiated proposals must be visible to humans and queued."""
     vid = await _vehicle(client, admin_headers)
@@ -269,7 +269,7 @@ async def test_watcher_proposal_is_tenant_scoped_and_approvable(
     pending_ids = [x["request_id"] for x in r.json()]
     assert mission["approval_request_id"] in pending_ids
 
-    r = await client.post(f"/missions/{mid}/approve", headers=second_admin_headers)
+    r = await client.post(f"/missions/{mid}/approve", headers=commander_headers)
     assert r.status_code == 200, r.text
 
     # The decision chain's approval node must carry the real request id.
@@ -279,7 +279,7 @@ async def test_watcher_proposal_is_tenant_scoped_and_approvable(
     approval_nodes = [n for n in r.json()["nodes"] if n["node_type"] == "approval"]
     assert approval_nodes, "approval node missing from chain"
     assert approval_nodes[0]["payload"]["approval_request_id"] == mission["approval_request_id"]
-    assert approval_nodes[0]["payload"]["role"] == "admin"
+    assert approval_nodes[0]["payload"]["role"] == "commander"
 
 
 async def test_wgs84_event_targets_converted_coordinates(client, admin_headers):
@@ -457,3 +457,272 @@ async def test_standing_authority_can_auto_approve_when_enabled(
     r = await client.get(f"/missions/{mission['id']}/events", headers=admin_headers)
     types = [e["event_type"] for e in r.json()]
     assert "auto_approved_standing_authority" in types
+
+
+async def _make_multisig_request(client, admin_headers, tier=6, required=2, roles=("commander",)):
+    """Create an approval request directly so we can exercise the signer rules."""
+    import uuid
+
+    from backend.database import SessionLocal
+    from backend.models import ApprovalRequest, ApprovalStatus, User
+
+    db = SessionLocal()
+    try:
+        admin = db.query(User).filter(User.username == "test_admin").first()
+        req = ApprovalRequest(
+            request_id=str(uuid.uuid4()),
+            requester_id=admin.id,
+            action_type="mission_launch",
+            action_details={"tier": tier, "mission_id": "test-mission"},
+            status=ApprovalStatus.PENDING,
+            required_signatures=required,
+            required_roles=list(roles),
+        )
+        db.add(req)
+        db.commit()
+        return req.request_id
+    finally:
+        db.close()
+
+
+async def test_multisig_needs_two_distinct_commanders(
+    client, admin_headers, commander_headers, second_commander_headers
+):
+    rid = await _make_multisig_request(client, admin_headers)
+
+    r = await client.post(f"/approval/{rid}/sign",
+                          json={"decision": "approve"}, headers=commander_headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "pending"
+    assert body["signatures_collected"] == 1
+    assert body["required_signatures"] == 2
+
+    # The same person cannot sign twice.
+    r = await client.post(f"/approval/{rid}/sign",
+                          json={"decision": "approve"}, headers=commander_headers)
+    assert r.status_code == 400, r.text
+
+    r = await client.post(f"/approval/{rid}/sign",
+                          json={"decision": "approve"}, headers=second_commander_headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "approved"
+    assert r.json()["signatures_collected"] == 2
+
+
+async def test_deny_is_an_immediate_veto(
+    client, admin_headers, commander_headers, second_commander_headers
+):
+    rid = await _make_multisig_request(client, admin_headers)
+    r = await client.post(f"/approval/{rid}/sign",
+                          json={"decision": "approve"}, headers=commander_headers)
+    assert r.json()["status"] == "pending"
+
+    # A different commander vetoes; the request resolves immediately.
+    r = await client.post(f"/approval/{rid}/sign",
+                          json={"decision": "deny", "comment": "no"},
+                          headers=second_commander_headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "denied"
+
+
+async def test_tier5_requires_commander_not_approver(
+    client, admin_headers, approver_headers, commander_headers
+):
+    vid = await _vehicle(client, admin_headers)
+    event = await _hostile_event(client, admin_headers)   # tier 5
+    r = await client.post("/reactive/propose",
+                          json={"event_id": event["id"], "default_vehicle_id": vid},
+                          headers=admin_headers)
+    mission = r.json()["mission"]
+    assert mission["required_roles"] == ["commander"]
+
+    r = await client.post(f"/missions/{mission['id']}/approve", headers=approver_headers)
+    assert r.status_code == 403, r.text
+
+    r = await client.post(f"/missions/{mission['id']}/approve", headers=commander_headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["state"] == "approved"
+
+
+def _give_vehicle_effector(vid, effector_id="rf_jam"):
+    import copy
+
+    from backend.services.simulation_service import simulation_manager
+    from src.capability.presets import QUADCOPTER_SMALL
+
+    v = simulation_manager.get_vehicle(vid)
+    assert v is not None
+    caps = copy.deepcopy(QUADCOPTER_SMALL)
+    caps["effectors"] = [{
+        "id": effector_id,
+        "category": "electronic",
+        "lethality": "reversible",
+        "min_authorization_tier": 4,
+        "range_m": 500.0,
+        "prohibitions": ["civilian_airspace"],
+    }]
+    v.capabilities = caps
+
+
+async def _tier5_mission(client, admin_headers, commander_headers):
+    vid = await _vehicle(client, admin_headers)
+    _give_vehicle_effector(vid)
+    event = await _hostile_event(client, admin_headers)
+    r = await client.post("/reactive/propose",
+                          json={"event_id": event["id"], "default_vehicle_id": vid},
+                          headers=admin_headers)
+    assert r.status_code == 200, r.text
+    mission = r.json()["mission"]
+    r = await client.post(f"/missions/{mission['id']}/approve", headers=commander_headers)
+    assert r.status_code == 200, r.text
+    return mission["id"]
+
+
+async def test_effector_release_needs_commander_and_is_dry_run(
+    client, admin_headers, commander_headers
+):
+    mid = await _tier5_mission(client, admin_headers, commander_headers)
+
+    r = await client.post(
+        f"/missions/{mid}/effectors/releases",
+        json={"effector_id": "rf_jam", "target": {"x": 10, "y": 20, "z": 40},
+              "duration_s": 5},
+        headers=admin_headers,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["state"] == "pending_approval"
+    assert body["approval_request_id"]
+    release_id = body["release_id"]
+
+    # Cannot fire before the commander approves this specific release.
+    r = await client.post(f"/effector/releases/{release_id}/fire", headers=admin_headers)
+    assert r.status_code == 400, r.text
+
+    r = await client.post(f"/approval/{body['approval_request_id']}/approve",
+                          json={"reason": "commander release consent"},
+                          headers=commander_headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "approved"
+
+    r = await client.post(f"/effector/releases/{release_id}/authorize", headers=admin_headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["state"] == "approved"
+
+    r = await client.post(f"/effector/releases/{release_id}/fire", headers=admin_headers)
+    assert r.status_code == 200, r.text
+    fired = r.json()
+    assert fired["state"] == "completed"
+    assert fired["simulated"] is True          # hardware disabled by default
+
+    # The dry-run release is recorded on the mission's decision chain.
+    r = await client.get(f"/decision-audit/chains?mission_id={mid}", headers=admin_headers)
+    did = r.json()["items"][0]["decision_id"]
+    r = await client.get(f"/decision-audit/chains/{did}", headers=admin_headers)
+    types = [n["node_type"] for n in r.json()["nodes"]]
+    assert "effector" in types
+
+
+async def test_effector_release_rejects_out_of_range_target(
+    client, admin_headers, commander_headers
+):
+    mid = await _tier5_mission(client, admin_headers, commander_headers)
+    r = await client.post(
+        f"/missions/{mid}/effectors/releases",
+        json={"effector_id": "rf_jam", "target": {"x": 10000, "y": 0, "z": 0}},
+        headers=admin_headers,
+    )
+    assert r.status_code == 422, r.text
+    assert "exceeds" in r.text
+
+
+async def _create_tier6_mission(client, admin_headers):
+    vid = await _vehicle(client, admin_headers)
+    r = await client.post("/missions", json={
+        "name": "Tier 6 Sortie",
+        "objective": "inspect a point under tier-6 authority",
+        "mission_type": "inspect",
+        "parameters": {"target": {"x": 0, "y": 15, "z": 10}, "hover_seconds": 1},
+        "vehicle_id": vid,
+        "use_llm": False,
+        "constraints": {
+            "authorization_tier": 6,
+            "max_altitude": 120,
+            "geofence": {"min_x": -500, "max_x": 500, "min_y": -500, "max_y": 500},
+        },
+    }, headers=admin_headers)
+    assert r.status_code == 200, r.text
+    mission = r.json()
+    assert mission["state"] == "awaiting_approval"
+    return mission["id"]
+
+
+async def test_tier6_single_commander_signs_and_executes(
+    client, admin_headers, commander_headers, monkeypatch
+):
+    mid = await _create_tier6_mission(client, admin_headers)
+
+    r = await client.get("/approval/pending", headers=admin_headers)
+    linked = [p for p in r.json()
+              if (p.get("action_details") or {}).get("mission_id") == mid]
+    assert linked
+    from backend.database import SessionLocal
+    from backend.models import ApprovalRequest
+
+    db = SessionLocal()
+    try:
+        req = db.query(ApprovalRequest).filter(
+            ApprovalRequest.request_id == linked[0]["request_id"]
+        ).first()
+        assert req.required_signatures == 1
+        assert req.required_roles == ["commander"]
+        assert (req.action_details or {}).get("tier") == 6
+    finally:
+        db.close()
+
+    r = await client.post(f"/missions/{mid}/approve", headers=commander_headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["state"] == "approved"
+
+    from backend.services.mce_service import mce_service
+
+    monkeypatch.setattr(mce_service, "start_mission", lambda *a, **k: True)
+    r = await client.post(f"/missions/{mid}/execute", headers=commander_headers)
+    assert r.status_code == 200, r.text
+
+
+async def test_tier6_dual_control_available_via_config(
+    client, admin_headers, commander_headers, second_commander_headers, monkeypatch
+):
+    from backend.config import settings
+
+    monkeypatch.setattr(settings, "TIER6_REQUIRED_SIGNATURES", 2)
+    mid = await _create_tier6_mission(client, admin_headers)
+
+    r = await client.post(f"/missions/{mid}/approve", headers=commander_headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["state"] == "awaiting_approval"
+    assert r.json()["signatures_collected"] == 1
+    assert r.json()["required_signatures"] == 2
+
+    r = await client.post(f"/missions/{mid}/approve", headers=commander_headers)
+    assert r.status_code == 400  # same person cannot sign twice
+
+    r = await client.post(f"/missions/{mid}/approve", headers=second_commander_headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["state"] == "approved"
+
+
+async def test_operator_cannot_request_tier6(client, admin_headers, operator_headers):
+    vid = await _vehicle(client, admin_headers)
+    r = await client.post("/missions", json={
+        "name": "Unauthorized tier 6",
+        "objective": "inspect",
+        "mission_type": "inspect",
+        "parameters": {"target": {"x": 0, "y": 10, "z": 8}},
+        "vehicle_id": vid,
+        "use_llm": False,
+        "constraints": {"authorization_tier": 6},
+    }, headers=operator_headers)
+    assert r.status_code == 403, r.text

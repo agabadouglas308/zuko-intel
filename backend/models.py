@@ -186,10 +186,61 @@ class ApprovalRequest(Base):
     action_type = Column(String(50), nullable=False)  # "tool_execution", "mission_launch", "sandbox_exec"
     action_details = Column(JSON, nullable=False)
     status = Column(Enum(ApprovalStatus), default=ApprovalStatus.PENDING)
+    # Multi-signature workflow. Defaults keep the historical single-signature
+    # behaviour for existing requests and non-reactive actions.
+    required_signatures = Column(Integer, nullable=False, server_default="1", default=1)
+    required_roles = Column(JSON, nullable=True)   # e.g. ["commander"] or ["approver"]
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), onupdate=func.now())
     resolved_at = Column(DateTime(timezone=True), nullable=True)
     reason = Column(Text, nullable=True)  # Reason for denial or notes
+
+
+class ApprovalSignature(Base):
+    """One person's decision on an approval request.
+
+    Separate rows (rather than a counter) give distinct-user enforcement,
+    per-signer audit, and the ability to show who is still required.
+    """
+    __tablename__ = "approval_signatures"
+
+    id = Column(Integer, primary_key=True, index=True)
+    request_id = Column(String(36), nullable=False, index=True)
+    user_id = Column(String(255), nullable=False, index=True)
+    role = Column(String(50), nullable=False)
+    decision = Column(String(20), nullable=False)   # "approve" | "deny"
+    comment = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("request_id", "user_id", name="uq_approval_sig_user"),
+    )
+
+
+class EffectorRelease(Base):
+    """A single, explicitly authorized effector release (dry-run by default).
+
+    The release is a separate governed action from the mission: the mission
+    approval authorizes the sortie, this row authorizes the effect. It carries
+    its own commander approval and never inherits consent from the mission.
+    """
+    __tablename__ = "effector_releases"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    mission_id = Column(String(36), nullable=False, index=True)
+    effector_id = Column(String(64), nullable=False)
+    target = Column(JSON, nullable=False)
+    duration_s = Column(Float, nullable=False, default=0.0)
+    # pending_approval -> approved -> active -> completed | aborted | denied
+    state = Column(String(24), nullable=False, default="pending_approval", index=True)
+    requested_by = Column(String(255), nullable=False)
+    authorized_by = Column(String(255), nullable=True)
+    approval_request_id = Column(String(36), nullable=True, index=True)
+    simulated = Column(Integer, nullable=False, default=1)
+    detail = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class Vehicle(Base):

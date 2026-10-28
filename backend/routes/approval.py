@@ -8,6 +8,7 @@ from backend.database import get_db
 from backend.models import ApprovalRequest, ApprovalStatus, User
 from backend.routes.auth import get_current_user
 from backend.dependencies import require_role
+from backend.approval_agent import ApprovalService
 from src.util.time import utcnow
 
 router = APIRouter()
@@ -42,6 +43,10 @@ class ApprovalRequestOut(BaseModel):
 
 class ApprovalAction(BaseModel):
     reason: str | None = None
+
+class SignRequest(BaseModel):
+    decision: str          # "approve" | "deny"
+    comment: str | None = None
 
 @router.post("/approval/request", response_model=ApprovalRequestOut)
 def create_approval_request(
@@ -110,21 +115,18 @@ def approve_request(
     request_id: str,
     data: ApprovalAction,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("approver"))
+    current_user: User = Depends(get_current_user)
 ):
-    """Approve a pending request."""
-    approval = _approval_for_user(db, request_id, current_user)
-    if approval.requester_id == current_user.id:
-        raise HTTPException(status_code=403, detail="The requester cannot approve their own request")
-    if approval.status != ApprovalStatus.PENDING:
-        raise HTTPException(status_code=400, detail="Request is not pending")
-
-    approval.status = ApprovalStatus.APPROVED
-    approval.approver_id = current_user.id
-    approval.resolved_at = utcnow()
-    approval.reason = data.reason
-    db.commit()
-    db.refresh(approval)
+    """Approve a pending request. Multi-signature requests stay pending
+    until enough distinct signers have approved."""
+    _approval_for_user(db, request_id, current_user)
+    service = ApprovalService(db, current_user)
+    try:
+        approval = service.sign(request_id, "approve", data.reason)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     return ApprovalRequestOut(
         request_id=approval.request_id,
@@ -143,21 +145,17 @@ def deny_request(
     request_id: str,
     data: ApprovalAction,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_role("approver"))
+    current_user: User = Depends(get_current_user)
 ):
-    """Deny a pending request."""
-    approval = _approval_for_user(db, request_id, current_user)
-    if approval.requester_id == current_user.id:
-        raise HTTPException(status_code=403, detail="The requester cannot deny their own request")
-    if approval.status != ApprovalStatus.PENDING:
-        raise HTTPException(status_code=400, detail="Request is not pending")
-
-    approval.status = ApprovalStatus.DENIED
-    approval.approver_id = current_user.id
-    approval.resolved_at = utcnow()
-    approval.reason = data.reason
-    db.commit()
-    db.refresh(approval)
+    """Deny a pending request. One deny is an immediate veto."""
+    _approval_for_user(db, request_id, current_user)
+    service = ApprovalService(db, current_user)
+    try:
+        approval = service.sign(request_id, "deny", data.reason)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
     return ApprovalRequestOut(
         request_id=approval.request_id,
@@ -170,6 +168,34 @@ def deny_request(
         resolved_at=approval.resolved_at,
         reason=approval.reason
     )
+
+@router.post("/approval/{request_id}/sign")
+def sign_request(
+    request_id: str,
+    data: SignRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """Record a signature and report progress.
+
+    Returns status=pending with signatures_collected<required until the
+    threshold is met; a deny resolves the request immediately.
+    """
+    _approval_for_user(db, request_id, current_user)
+    service = ApprovalService(db, current_user)
+    try:
+        approval = service.sign(request_id, data.decision, data.comment)
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    progress = service.signature_progress(approval)
+    return {
+        "request_id": approval.request_id,
+        "status": approval.status.value,
+        **progress,
+    }
 
 @router.get("/approval/{request_id}", response_model=ApprovalRequestOut)
 def get_approval_status(

@@ -76,6 +76,12 @@ def main() -> int:
             or tenant_service.ensure_default(db)
         )
 
+        allowed_roles = ("admin", "approver", "commander", "operator")
+        role = os.getenv("ZUKO_USER_ROLE", "admin").strip().lower()
+        if role not in allowed_roles:
+            print(f"ERROR: ZUKO_USER_ROLE must be one of {allowed_roles}")
+            return 1
+
         existing = db.query(User).filter(User.username == username).first()
         if existing:
             if sys.stdin.isatty():
@@ -86,22 +92,22 @@ def main() -> int:
                     print("Aborted.")
                     return 0
             existing.hashed_password = get_password_hash(password)
-            existing.role = "admin"
+            existing.role = role
             existing.is_active = 1
             existing.tenant_id = tenant.id
             db.commit()
-            print(f"[ok]  reset password for '{username}' (role=admin)")
+            print(f"[ok]  reset password for '{username}' (role={role})")
         else:
             db.add(User(
                 id=str(uuid.uuid4()),
                 username=username,
                 hashed_password=get_password_hash(password),
-                role="admin",
+                role=role,
                 is_active=1,
                 tenant_id=tenant.id,
             ))
             db.commit()
-            print(f"[ok]  created '{username}' (role=admin, tenant={tenant.code})")
+            print(f"[ok]  created '{username}' (role={role}, tenant={tenant.code})")
     finally:
         db.close()
 

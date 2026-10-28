@@ -295,6 +295,28 @@ def approver_headers(approver_token):
     return {"Authorization": f"Bearer {approver_token}"}
 
 
+@pytest_asyncio.fixture
+async def commander_token(client) -> str:
+    _create_user("test_commander", "cmd123", "commander")
+    return await _login(client, "test_commander", "cmd123")
+
+
+@pytest_asyncio.fixture
+async def second_commander_token(client) -> str:
+    _create_user("test_commander2", "cmd456", "commander")
+    return await _login(client, "test_commander2", "cmd456")
+
+
+@pytest.fixture
+def commander_headers(commander_token):
+    return {"Authorization": f"Bearer {commander_token}"}
+
+
+@pytest.fixture
+def second_commander_headers(second_commander_token):
+    return {"Authorization": f"Bearer {second_commander_token}"}
+
+
 @pytest.fixture
 def second_admin_headers(second_admin_token):
     return {"Authorization": f"Bearer {second_admin_token}"}

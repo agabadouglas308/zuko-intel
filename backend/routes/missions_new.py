@@ -84,7 +84,7 @@ def _mission_for_user(db: Session, mission_id: str, user: User):
 
 
 def _require_mission_control(mission: Mission, user: User) -> None:
-    if user.role not in ("admin", "approver") and mission.created_by != user.username:
+    if user.role not in ("admin", "approver", "commander") and mission.created_by != user.username:
         raise HTTPException(403, "Insufficient permissions for this mission")
 
 
@@ -342,8 +342,48 @@ async def create_mission(
         vehicle_telemetry=telemetry,
     )
 
+    # 5b. Explicit authorization tier. A caller may request a tier in
+    # constraints (e.g. 6 for a kinetic-authorized sortie); the tier must
+    # be granted by an admin/commander and it dictates who must sign.
+    required_signatures = 1
+    required_roles = list(policy_result["approver_roles"])
+    tier_override = None
+    raw_tier = (req.constraints or {}).get("authorization_tier")
+    if raw_tier is not None:
+        try:
+            tier_override = int(raw_tier)
+        except (TypeError, ValueError):
+            raise HTTPException(422, "authorization_tier must be an integer 0-7")
+        if not 0 <= tier_override <= 7:
+            raise HTTPException(422, "authorization_tier must be between 0 and 7")
+        if tier_override >= 5 and current_user.role not in ("admin", "commander"):
+            raise HTTPException(
+                403, "Only an admin or commander may request authorization tier >= 5"
+            )
+        if tier_override >= 6:
+            required_signatures = max(1, int(settings.TIER6_REQUIRED_SIGNATURES))
+            required_roles = ["commander"]
+        elif tier_override == 5:
+            required_signatures, required_roles = 1, ["commander"]
+        elif tier_override == 4:
+            required_signatures, required_roles = 1, ["approver"]
+        policy_result["approver_roles"] = required_roles
+        policy_result["authorization_tier"] = tier_override
+        policy_result["required_signatures"] = required_signatures
+        AuditLogger.log("MISSION_TIER_REQUESTED", {
+            "mission_name": req.name,
+            "tier": tier_override,
+            "by": current_user.username,
+            "required_signatures": required_signatures,
+            "required_roles": required_roles,
+        })
+
+    requires_approval = policy_result["requires_approval"] or (
+        tier_override is not None and tier_override >= 4
+    )
+
     # Decide initial mission state based on policy
-    if policy_result["requires_approval"]:
+    if requires_approval:
         initial_state = MissionState.AWAITING_APPROVAL
     else:
         initial_state = MissionState.APPROVED
@@ -372,7 +412,7 @@ async def create_mission(
 
     # 7. If approval is required, create the linked ApprovalRequest
     approval_request_id = None
-    if policy_result["requires_approval"]:
+    if requires_approval:
         approval_request_id = str(uuid.uuid4())
         approval = ApprovalRequest(
             request_id=approval_request_id,
@@ -383,9 +423,12 @@ async def create_mission(
                 "mission_name": mission.name,
                 "risk_level": policy_result["risk_level"],
                 "reasons": policy_result["reasons"],
-                "approver_roles": policy_result["approver_roles"],
+                "approver_roles": required_roles,
+                "tier": tier_override,
             },
             status=ApprovalStatus.PENDING,
+            required_signatures=required_signatures,
+            required_roles=required_roles,
         )
         db.add(approval)
         db.commit()
@@ -399,6 +442,9 @@ async def create_mission(
                 "approval_request_id": approval_request_id,
                 "risk_level": policy_result["risk_level"],
                 "reasons": policy_result["reasons"],
+                "tier": tier_override,
+                "required_signatures": required_signatures,
+                "required_roles": required_roles,
             },
         )
 
@@ -481,51 +527,59 @@ async def approve_mission(
             linked = a
             break
 
-    # Enforce role requirements
+    # Enforce role requirements and the multi-signature policy.
+    from backend.approval_agent import ApprovalService
+
     required_roles = ["admin", "approver"]
     if linked:
-        required_roles = (linked.action_details or {}).get("approver_roles", required_roles)
+        required_roles = list(
+            linked.required_roles
+            or (linked.action_details or {}).get("approver_roles")
+            or required_roles
+        )
     if current_user.role not in required_roles:
         raise HTTPException(
             403,
             f"This mission requires one of these roles: {required_roles}",
         )
+
     is_requester = (
         mission.created_by == current_user.username
         or (linked and linked.requester_id == current_user.id)
     )
-    # Temporary local-development escape hatch: let an admin approve their
-    # own mission while the project is being set up. Production keeps the
-    # requester/approver separation enforced.
-    if is_requester and not (settings.DEBUG and current_user.role == "admin"):
+    tier = (linked.action_details or {}).get("tier") if linked else None
+    self_sign_allowed = tier is not None and int(tier) <= 4
+    # Tier 5-6 always need a distinct signer. Lower tiers may self-sign when
+    # the request is a reactive response; legacy missions keep the
+    # requester/approver separation (with the local dev escape hatch).
+    if is_requester and not self_sign_allowed and not (
+        settings.DEBUG and current_user.role == "admin" and tier is None
+    ):
         raise HTTPException(403, "The mission creator/requester cannot approve their own mission")
 
     # Re-validate before approving: battery and vehicle state may have
     # changed while the mission sat in the approval queue.
     _pcs_gate(mission)
 
-    # Resolve the approval request if present
     if linked:
-        from datetime import datetime
-        linked.status = ApprovalStatus.APPROVED
-        linked.approver_id = current_user.id
-        linked.resolved_at = utcnow()
+        service = ApprovalService(db, current_user)
+        try:
+            linked = service.sign(linked.request_id, "approve")
+        except PermissionError as e:
+            raise HTTPException(403, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        progress = service.signature_progress(linked)
+    else:
+        progress = {
+            "required_signatures": 1,
+            "signatures_collected": 1,
+            "required_roles": required_roles,
+            "signers": [current_user.id],
+        }
 
-    # Transition the mission
-    mission.state = MissionState.APPROVED
-    mission.approved_by = current_user.username
-    db.commit()
-
-    # Emit event
-    _emit_mission_event(db,
-        mission_id=mission.id,
-        event_type="mission_approved",
-        actor=current_user.username,
-        details={"approval_request_id": linked.request_id if linked else None},
-    )
-
-    # Append an approval node to any decision chain that is linked to
-    # this mission. Fail-soft: if there is no chain, nothing happens.
+    # Record this signature on the decision chain even when the request
+    # still needs more signatures.
     try:
         chains = decision_audit_service.list_chains(
             db=db, mission_id=mission.id, limit=5,
@@ -536,28 +590,61 @@ async def approve_mission(
                     db=db,
                     decision_id=chain["decision_id"],
                     node_type=NODE_APPROVAL,
-                    summary=f"Approved by {current_user.username} ({current_user.role})",
+                    summary=(
+                        f"Signed by {current_user.username} ({current_user.role}) "
+                        f"- {progress['signatures_collected']}/{progress['required_signatures']}"
+                    ),
                     payload={
                         "approver": current_user.username,
                         "role": current_user.role,
                         "approval_request_id": linked.request_id if linked else None,
-                        "approved_at": utcnow().isoformat(),
+                        "signed_at": utcnow().isoformat(),
+                        **progress,
                     },
                     actor=current_user.username,
                 )
     except Exception:
         logger.exception("Failed to append approval node")
 
+    # Not enough signatures yet: the mission stays awaiting approval.
+    if linked and linked.status == ApprovalStatus.PENDING:
+        return {
+            "ok": True,
+            "state": mission.state.value,
+            "status": "pending_signatures",
+            "approval_request_id": linked.request_id,
+            **progress,
+        }
+
+    # Transition the mission
+    mission.state = MissionState.APPROVED
+    mission.approved_by = current_user.username
+    db.commit()
+
+    _emit_mission_event(db,
+        mission_id=mission.id,
+        event_type="mission_approved",
+        actor=current_user.username,
+        details={
+            "approval_request_id": linked.request_id if linked else None,
+            "signatures_collected": progress["signatures_collected"],
+            "required_signatures": progress["required_signatures"],
+        },
+    )
+
     AuditLogger.log("MISSION_APPROVED", {
         "mission_id": mission.id,
         "approved_by": current_user.username,
         "approval_request_id": linked.request_id if linked else None,
+        "signatures_collected": progress["signatures_collected"],
+        "required_signatures": progress["required_signatures"],
     })
 
     return {
         "ok": True,
         "state": mission.state.value,
         "approval_request_id": linked.request_id if linked else None,
+        **progress,
     }
 
 
@@ -898,18 +985,32 @@ async def deny_mission(
 
     required_roles = ["admin", "approver"]
     if linked:
-        required_roles = (linked.action_details or {}).get("approver_roles", required_roles)
+        required_roles = list(
+            linked.required_roles
+            or (linked.action_details or {}).get("approver_roles")
+            or required_roles
+        )
     if current_user.role not in required_roles:
         raise HTTPException(403, f"Requires one of: {required_roles}")
-    if mission.created_by == current_user.username or (linked and linked.requester_id == current_user.id):
+
+    is_requester = (
+        mission.created_by == current_user.username
+        or (linked and linked.requester_id == current_user.id)
+    )
+    tier = (linked.action_details or {}).get("tier") if linked else None
+    self_sign_allowed = tier is not None and int(tier) <= 4
+    if is_requester and not self_sign_allowed:
         raise HTTPException(403, "The mission creator/requester cannot deny their own mission")
 
-    from datetime import datetime
     if linked:
-        linked.status = ApprovalStatus.DENIED
-        linked.approver_id = current_user.id
-        linked.resolved_at = utcnow()
-        linked.reason = reason
+        from backend.approval_agent import ApprovalService
+        try:
+            ApprovalService(db, current_user).sign(linked.request_id, "deny", reason)
+        except PermissionError as e:
+            raise HTTPException(403, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        db.refresh(linked)
 
     mission.state = MissionState.ABORTED
     mission.error_message = f"Denied: {reason}"

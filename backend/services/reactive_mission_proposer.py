@@ -428,6 +428,17 @@ class ReactiveMissionProposer:
             # Reactive missions go through the same approval workflow as
             # operator-created ones: a request row, role metadata and an
             # event, so they appear in /approval/pending.
+            tier = int(proposal["tier"])
+            if tier >= 6:
+                required_signatures = max(1, int(settings.TIER6_REQUIRED_SIGNATURES))
+                required_roles = ["commander"]
+            elif tier == 5:
+                required_signatures, required_roles = 1, ["commander"]
+            elif tier == 4:
+                required_signatures, required_roles = 1, ["approver"]
+            else:
+                required_signatures, required_roles = 1, ["admin", "approver"]
+
             approval_request_id = str(uuid.uuid4())
             approval = ApprovalRequest(
                 request_id=approval_request_id,
@@ -438,9 +449,9 @@ class ReactiveMissionProposer:
                     "mission_name": mission.name,
                     "risk_level": risk_level,
                     "reasons": proposal["reasons"] + assessment["reasons"],
-                    "approver_roles": ["admin", "approver"],
+                    "approver_roles": required_roles,
                     "source": "reactive",
-                    "tier": int(proposal["tier"]),
+                    "tier": tier,
                     "tier_name": proposal["tier_name"],
                     "authority": proposal["authority"],
                     "requested_action": requested_action,
@@ -448,6 +459,8 @@ class ReactiveMissionProposer:
                     "action_note": action_note,
                 },
                 status=ApprovalStatus.PENDING,
+                required_signatures=required_signatures,
+                required_roles=required_roles,
             )
             db.add(approval)
             db.commit()
@@ -521,6 +534,13 @@ class ReactiveMissionProposer:
                 "tenant_id": mission.tenant_id,
                 "approval_request_id": approval_request_id,
                 "approval_requirement": approval_requirement,
+                "required_signatures": (
+                    0 if auto_approve else (
+                        max(1, int(settings.TIER6_REQUIRED_SIGNATURES))
+                        if int(proposal["tier"]) >= 6 else 1
+                    )
+                ),
+                "required_roles": ([] if auto_approve else (["commander"] if int(proposal["tier"]) >= 5 else (["approver"] if int(proposal["tier"]) == 4 else ["admin", "approver"]))),
                 "requested_action": requested_action,
                 "planned_action": planned_action,
                 "action_note": action_note,
