@@ -34,8 +34,11 @@ jobs:
 
       - name: Install Python dependencies
         run: |
-          pip install -r requirements.txt -c requirements.lock \
-            --extra-index-url https://download.pytorch.org/whl/cpu
+          # Filter out torch from the lock file because it is installed
+          # separately from the PyTorch CPU index. This prevents pip from
+          # trying to resolve the +cpu local version against standard PyPI.
+          grep -v -E "^(torch|torchvision)==" requirements.lock > requirements.ci.lock
+          pip install -r requirements.txt -c requirements.ci.lock
           pip install pytest pytest-asyncio httpx
 
       - name: Report OpenCV version (informational only)
