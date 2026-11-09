@@ -130,6 +130,11 @@ export default function MissionNew() {
             <option value="patrol">patrol</option>
             <option value="search">search</option>
             <option value="deliver">deliver</option>
+            <option value="perimeter">perimeter</option>
+            <option value="grid_scan">grid_scan</option>
+            <option value="waypoint_list">waypoint_list</option>
+            <option value="survey">survey</option>
+            <option value="response">response</option>
             <option value="custom">custom</option>
           </select>
         </div>

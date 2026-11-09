@@ -348,7 +348,15 @@ def main():
     mc = m_sub.add_parser("create", help="Create a mission")
     mc.add_argument("--name", required=True)
     mc.add_argument("--objective", required=True)
-    mc.add_argument("--type", choices=["inspect", "patrol", "search", "deliver", "custom"])
+    mc.add_argument(
+        "--type",
+        choices=[
+            "inspect", "patrol", "search", "deliver",
+            "perimeter", "grid_scan", "waypoint_list", "survey",
+            "response", "custom",
+        ],
+        help="Mission template. Omit to let the LLM advisor infer it.",
+    )
     mc.add_argument("--vehicle-id")
     mc.add_argument("--parameters", help="JSON string of parameters")
     mc.add_argument("--no-llm", action="store_true")

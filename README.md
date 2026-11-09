@@ -98,7 +98,7 @@ ZukoIntel takes a different position:
 
 ### Mission Control
 - HTN planner with deterministic task decomposition
-- Four mission templates: `inspect`, `patrol`, `search`, `deliver`
+- Ten mission templates: `inspect`, `patrol`, `search`, `deliver`, `perimeter`, `grid_scan`, `waypoint_list`, `survey`, `response`, `custom` — each with its own deterministic planner, and each tested in `tests/test_htn_planner.py`
 - Predictive Constraint Solver with battery, geofence, altitude, and health checks
 - **Enforced** pre-flight: blocking violations reject creation (422) and are re-checked at approval and execution; an admin override requires a reason and is audited
 - In-flight re-validation every 2 seconds

@@ -92,6 +92,52 @@ Supported mission types and their parameter schemas:
       "hover_seconds": int (default 5)
     }
 
+- "perimeter": sweep a polygon boundary, then return.
+    parameters: {
+      "polygon": [{"x": float, "y": float, "z": float}, ...],
+      "cruise_alt": float (default 25),
+      "loops": int (default 1),
+      "close_loop": bool (default true)
+    }
+
+- "grid_scan": dense lawnmower sweep with configurable overlap.
+    parameters: {
+      "center": {"x": float, "y": float},
+      "width": float,
+      "height": float,
+      "spacing": float (default 15),
+      "overlap_pct": float (default 20),
+      "cruise_alt": float (default 30),
+      "sweep_axis": "x" | "y" (default "x")
+    }
+
+- "waypoint_list": fly through operator-supplied waypoints in order.
+    parameters: {
+      "waypoints": [{"x": float, "y": float, "z": float}, ...],
+      "cruise_alt": float (default 20)
+    }
+
+- "survey": grid with a descend-and-hover at each grid point.
+    parameters: {
+      "center": {"x": float, "y": float},
+      "width": float,
+      "height": float,
+      "spacing": float (default 20),
+      "cruise_alt": float (default 30),
+      "capture_alt": float (default 15),
+      "hover_seconds": int (default 3)
+    }
+
+- "response": governed reaction to a perception event (used by the
+  reactive pipeline; usually not chosen by the operator directly).
+    parameters: {
+      "target": {"x": float, "y": float, "z": float},
+      "standoff_m": float (default 30),
+      "loiter_seconds": int (default 20),
+      "cruise_alt": float (default 25),
+      "approach_heading_deg": float (default 0)
+    }
+
 - "custom": fallback. Only use if none of the above fit.
 
 If the objective lacks specific coordinates, invent reasonable ones
