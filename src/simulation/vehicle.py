@@ -70,7 +70,7 @@ class VehicleSimulator:
             "max_turn_rate_dps": 120.0,
             "max_flight_time_s": 1200,
             "max_payload_kg": 0.5,
-            "battery_capacity_wh": 100.0,
+            "battery_capacity_wh": 350.0,
             "sensors": ["camera", "gps", "imu"],
             "actuators": ["light", "speaker"],
             "health_signals": ["gps", "imu", "motor", "battery"],

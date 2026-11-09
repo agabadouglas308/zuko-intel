@@ -249,8 +249,8 @@ async def create_mission(
     constraints = req.constraints or {
         "max_altitude": 120.0,
         "geofence": {"min_x": -500, "max_x": 500, "min_y": -500, "max_y": 500},
-        "min_battery_reserve_pct": 20.0,
-        "battery_capacity_wh": 100.0,
+        "min_battery_reserve_pct": settings.MISSION_MIN_BATTERY_RESERVE_PCT,
+        "battery_capacity_wh": 0.0,   # placeholder; overwritten by vehicle profile
     }
 
     # Load the assigned vehicle's capability profile so the PCS can
@@ -264,6 +264,32 @@ async def create_mission(
             capability_profile = CapabilityProfile.from_dict(raw_caps)
     except Exception:
         capability_profile = None
+
+    # --- Vehicle-level battery gate (defence-grade minimum) ---
+    # Below VEHICLE_MIN_BATTERY_PCT, the vehicle is not accepted for ANY
+    # mission. Rationale is in backend/config.py; the short version is that
+    # below 40% there is not enough margin left to absorb one unexpected
+    # event (wind gust, comms loss, mission change) before it becomes an
+    # emergency. The operator should recharge or swap the vehicle instead.
+    if capability_profile is not None:
+        constraints["battery_capacity_wh"] = capability_profile.battery_capacity_wh
+    current_battery = float(telemetry.get("battery", 100.0))
+    vehicle_min = float(settings.VEHICLE_MIN_BATTERY_PCT)
+    if current_battery < vehicle_min:
+        raise HTTPException(
+            422,
+            detail={
+                "message": "Vehicle battery too low to accept a mission",
+                "current_battery_pct": round(current_battery, 1),
+                "required_minimum_pct": vehicle_min,
+                "hint": (
+                    f"Charge or swap the vehicle before creating a mission. "
+                    f"Current: {current_battery:.1f}%, required: {vehicle_min:.1f}%. "
+                    f"The vehicle minimum exists so any accepted mission has "
+                    f"enough margin for unexpected conditions."
+                ),
+            },
+        )
 
     # Attach current weather so the PCS can enforce wind/visibility limits
     try:

@@ -101,14 +101,29 @@ class MissionPCS:
 
         # 3. Energy estimation for the whole plan
         energy_wh = self._estimate_energy(plan, home)
-        # Convert to battery percent (assume 100 Wh total capacity for now)
-        capacity_wh = float(constraints.get("battery_capacity_wh", 100.0))
+        # Resolve the vehicle's battery capacity, in priority order:
+        #   1. constraints["battery_capacity_wh"] (explicit caller override)
+        #   2. capability_profile.battery_capacity_wh (the actual vehicle)
+        #   3. 100 Wh (last-resort fallback, for tests without a profile)
+        capacity_wh = float(constraints.get("battery_capacity_wh", 0.0))
+        if capacity_wh <= 0.0 and capability_profile is not None:
+            try:
+                capacity_wh = float(capability_profile.battery_capacity_wh)
+            except (AttributeError, TypeError, ValueError):
+                capacity_wh = 0.0
+        if capacity_wh <= 0.0:
+            capacity_wh = 100.0
         energy_pct = (energy_wh / capacity_wh) * 100.0
         margin_pct = battery_pct - energy_pct
 
+        available_wh = battery_pct * capacity_wh / 100.0
         if margin_pct < 0:
             violations.append(
-                f"Insufficient battery: need {energy_pct:.1f}%, have {battery_pct:.1f}%"
+                f"Insufficient battery: plan needs {energy_wh:.1f} Wh "
+                f"({energy_pct:.1f}% of the vehicle's {capacity_wh:.0f} Wh battery) "
+                f"but the vehicle has only {available_wh:.1f} Wh ({battery_pct:.1f}%). "
+                f"Either reduce the mission size or use a vehicle with more "
+                f"battery capacity."
             )
         elif margin_pct < min_battery_pct:
             warnings.append(

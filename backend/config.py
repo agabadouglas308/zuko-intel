@@ -36,6 +36,23 @@ class Settings:
     # customer deployment without a code change.
     TIER6_REQUIRED_SIGNATURES: int = int(os.getenv("TIER6_REQUIRED_SIGNATURES", "1"))
 
+    # Vehicle-level battery gate. Below this, the vehicle is not accepted
+    # for any mission — recharge or swap first. 40% is defence-grade:
+    # ~20% for a routine sortie plus ~20% reserve for weather, comms loss,
+    # or mission changes. Higher than DJI's 25% consumer default because
+    # a defense mission has real consequences when it goes wrong.
+    VEHICLE_MIN_BATTERY_PCT: float = float(
+        os.getenv("VEHICLE_MIN_BATTERY_PCT", "40.0")
+    )
+
+    # Per-mission reserve, applied on top of the mission's energy budget.
+    # 25% matches civil aviation VFR practice and is a 5-point increase
+    # over the previous 20% default — the extra 5% absorbs the difference
+    # between planned and actual RTL distance in windy conditions.
+    MISSION_MIN_BATTERY_RESERVE_PCT: float = float(
+        os.getenv("MISSION_MIN_BATTERY_RESERVE_PCT", "25.0")
+    )
+
     # Reactive responses within a policy's standing authority may be
     # auto-approved instead of waiting for a human. Off by default.
     # Enabling it also activates the policy's standing-authority ceiling
