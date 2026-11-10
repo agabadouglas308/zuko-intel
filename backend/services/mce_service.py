@@ -5,6 +5,7 @@ Drives one or more simulation vehicles through a mission task graph.
 Runs in-process with FastAPI.
 """
 
+import uuid
 import time
 
 import asyncio
@@ -42,11 +43,6 @@ from src.util.time import utcnow
 
 logger = logging.getLogger("mce.service")
 
-# Startup fingerprint — printed once at import. If you do not see this
-# line in the backend terminal after restart, you are running the old
-# .pyc / old process, not the fixed code.
-import sys as _sys
-print("[MCE] grid-split-fix v2024-11-10 loaded", file=_sys.stderr, flush=True)
 
 
 class MCEService:
@@ -168,7 +164,6 @@ class MCEService:
         reuse a COMPLETED row from another vehicle and silently skip this
         vehicle's takeoff/land.
         """
-        print(f"[DEBUG _split_plan] mission_type={mission_type!r}, vehicles={len(vehicle_ids)}", flush=True)
         if len(vehicle_ids) == 1:
             return {vehicle_ids[0]: sorted(plan, key=lambda t: t.get("order_index", 0))}
 
@@ -320,7 +315,12 @@ class MCEService:
         # two vehicles at the same (x,y) at overlapping times, which the
         # deconfliction engine correctly flags. Collapsing to one bundle
         # per distinct position makes multi-vehicle execution safe.
+        # Seed dedupe with the home position if RTL is present, so any
+        # waypoint at (0,0) is dropped — RTL already returns there, and
+        # duplicating it across vehicles produces a real conflict.
         seen_positions = set()
+        if rtl_task is not None:
+            seen_positions.add((0, 0))
         deduped_bundles = []
         duplicates_dropped = 0
         for bundle in bundles:
@@ -380,9 +380,6 @@ class MCEService:
             plan.append(land)
             result[vid] = plan
 
-        print(f"[DEBUG grid_split] produced {len(result)} buckets", flush=True)
-        for _vid, _tasks in result.items():
-            print(f"  {_vid}: {len(_tasks)} tasks", flush=True)
         return result
 
 
@@ -543,6 +540,24 @@ class MCEService:
                 self._fail_mission(db, mission, "One or more vehicle sub-plans failed")
                 return
 
+            # Sanity: a mission with zero executed tasks is a bug, not a
+            # success. Fail loudly so the operator sees it in the UI
+            # instead of a silent "completed" with no motion.
+            executed_count = db.query(MissionEvent).filter(
+                MissionEvent.mission_id == mission.id,
+                MissionEvent.event_type == "task_start",
+            ).count()
+            if executed_count == 0:
+                self._fail_mission(
+                    db, mission,
+                    "Mission completed but executed zero tasks. This usually "
+                    "means the plan was empty after allocation — check that the "
+                    "mission has valid parameters (waypoints for patrol, polygon "
+                    "for perimeter, grid params for grid_scan/survey/search). "
+                    "If you relied on the LLM to infer parameters, enable the "
+                    "LLM advisor or provide parameters manually."
+                )
+                return
             mission.state = MissionState.COMPLETED
             mission.completed_at = utcnow()
             db.commit()
@@ -1035,8 +1050,24 @@ class MCEService:
         ).first()
         if existing:
             return existing
+
+        # MissionTask.id is a table-wide primary key. Auto-takeoff
+        # and auto-land tasks carry ids like "auto-takeoff-<vid>",
+        # which collide across missions that use the same vehicle.
+        # Fall back to a fresh uuid4 when the proposed id already
+        # exists (in this mission or any other).
+        proposed_id = task_def.get("id")
+        if proposed_id is None:
+            proposed_id = str(uuid.uuid4())
+        else:
+            _clash = db.query(MissionTask).filter(
+                MissionTask.id == proposed_id,
+            ).first()
+            if _clash is not None:
+                proposed_id = str(uuid.uuid4())
+
         row = MissionTask(
-            id=task_def.get("id"),
+            id=proposed_id,
             mission_id=mission_id,
             order_index=task_def["order_index"],
             task_type=task_def["task_type"],
