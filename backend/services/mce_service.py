@@ -280,23 +280,20 @@ class MCEService:
             bundles.append(current)
         return bundles
 
-    def _split_grid_contiguous(self, middle_tasks: List[Dict[str, Any]],
-                               vehicle_snapshots: List[Dict[str, Any]],
-                               cruise_alt: float) -> Dict[str, List[Dict[str, Any]]]:
+    def _split_grid_contiguous(self, middle_tasks, vehicle_snapshots, cruise_alt):
         """Split grid mission tasks into N contiguous spatial groups.
 
-        Bundles tasks by (x, y), then distributes bundles sequentially
-        across vehicles so each vehicle flies a contiguous block of the
-        grid. Each grid point's tasks stay on one vehicle.
-
-        The RTL navigate (last item, targeting (0, 0)) is attached only
-        to the last non-empty vehicle to avoid a home-approach conflict.
+        Each vehicle's plan ends with its own RTL navigate to a per-vehicle
+        parking spot near home, then a land. Parking spots are 20m apart
+        so no two vehicles ever converge on the same point during RTL and
+        trigger a deconfliction conflict. This gives every vehicle a proper
+        return-to-launch; previously only the last vehicle did, so the
+        others landed in place at their final waypoint.
         """
         if not middle_tasks:
             return {s["id"]: [] for s in vehicle_snapshots}
 
-        # Detect and strip the RTL navigate (last item, target = 0,0)
-        rtl_task: Optional[Dict[str, Any]] = None
+        rtl_task = None
         grid_tasks = list(middle_tasks)
         if grid_tasks:
             last = grid_tasks[-1]
@@ -309,15 +306,6 @@ class MCEService:
         if not bundles:
             return {s["id"]: [] for s in vehicle_snapshots}
 
-        # Dedupe by (x, y). Patrol with loops>1 produces the same
-        # waypoint twice; waypoint_list can too if the operator lists a
-        # point twice. Distributing duplicates across vehicles would put
-        # two vehicles at the same (x,y) at overlapping times, which the
-        # deconfliction engine correctly flags. Collapsing to one bundle
-        # per distinct position makes multi-vehicle execution safe.
-        # Seed dedupe with the home position if RTL is present, so any
-        # waypoint at (0,0) is dropped — RTL already returns there, and
-        # duplicating it across vehicles produces a real conflict.
         seen_positions = set()
         if rtl_task is not None:
             seen_positions.add((0, 0))
@@ -335,25 +323,23 @@ class MCEService:
         if duplicates_dropped:
             print(
                 f"[MCE] grid split: dropped {duplicates_dropped} duplicate "
-                f"position bundle(s) (loops>1 in multi-vehicle mode; each "
-                f"waypoint flown once)",
+                f"position bundle(s)",
                 flush=True,
             )
 
         bundles = deduped_bundles
 
         n = len(vehicle_snapshots)
-        buckets: Dict[str, List[Dict[str, Any]]] = {s["id"]: [] for s in vehicle_snapshots}
+        buckets = {s["id"]: [] for s in vehicle_snapshots}
         for i, bundle in enumerate(bundles):
             vid_idx = (i * n) // len(bundles)
             if vid_idx >= n:
                 vid_idx = n - 1
             buckets[vehicle_snapshots[vid_idx]["id"]].extend(bundle)
 
-        non_empty = [s["id"] for s in vehicle_snapshots if buckets[s["id"]]]
-        last_vid = non_empty[-1] if non_empty else None
+        PARKING_SPACING_M = 20.0
 
-        result: Dict[str, List[Dict[str, Any]]] = {}
+        result = {}
         for vid_idx, s in enumerate(vehicle_snapshots):
             vid = s["id"]
             assigned = buckets.get(vid, [])
@@ -374,13 +360,22 @@ class MCEService:
                 "parameters": {},
                 "depends_on": [],
             }
-            plan = [takeoff] + assigned
-            if vid == last_vid and rtl_task is not None:
-                plan.append(rtl_task)
-            plan.append(land)
+            if rtl_task is not None:
+                parking_x = vid_idx * PARKING_SPACING_M
+                rtl_to_parking = {
+                    "id": f"auto-rtl-{vid}",
+                    "order_index": 9000 + vid_idx,
+                    "task_type": "navigate",
+                    "parameters": {"x": parking_x, "y": 0.0, "z": cruise_alt},
+                    "depends_on": [],
+                }
+                plan = [takeoff] + assigned + [rtl_to_parking, land]
+            else:
+                plan = [takeoff] + assigned + [land]
             result[vid] = plan
 
         return result
+
 
 
     # ------------------------------------------------------------------
