@@ -42,6 +42,12 @@ from src.util.time import utcnow
 
 logger = logging.getLogger("mce.service")
 
+# Startup fingerprint — printed once at import. If you do not see this
+# line in the backend terminal after restart, you are running the old
+# .pyc / old process, not the fixed code.
+import sys as _sys
+print("[MCE] grid-split-fix v2024-11-10 loaded", file=_sys.stderr, flush=True)
+
 
 class MCEService:
     """Background mission executor."""
@@ -150,10 +156,19 @@ class MCEService:
         """
         Allocate tasks across the fleet using the AllocationService.
 
-        Each vehicle's bucket gets a synthetic takeoff prepended (if not
-        already present) and a synthetic land appended, so each sub-plan is
-        self-contained.
+        Grid missions (survey, grid_scan, search) take a different path:
+        tasks are bundled by (x, y) so each grid point's task set stays
+        on one vehicle. This prevents two vehicles from being assigned
+        tasks at the same (x, y) during overlapping time windows, which
+        the deconfliction engine would (correctly) reject as a collision.
+
+        Each vehicle's bucket gets a synthetic takeoff prepended and a
+        synthetic land appended, each with a per-vehicle-unique
+        order_index. Non-unique values would cause _ensure_task_row to
+        reuse a COMPLETED row from another vehicle and silently skip this
+        vehicle's takeoff/land.
         """
+        print(f"[DEBUG _split_plan] mission_type={mission_type!r}, vehicles={len(vehicle_ids)}", flush=True)
         if len(vehicle_ids) == 1:
             return {vehicle_ids[0]: sorted(plan, key=lambda t: t.get("order_index", 0))}
 
@@ -191,6 +206,16 @@ class MCEService:
         if first_takeoff:
             cruise_alt = float(first_takeoff.get("parameters", {}).get("altitude", 20.0))
 
+        # Grid missions: contiguous spatial split (no per-task allocator)
+        if mission_type in ("survey", "grid_scan", "search", "patrol", "waypoint_list"):
+            buckets = self._split_grid_contiguous(
+                middle_tasks, vehicle_snapshots, cruise_alt,
+            )
+            for vid in vehicle_ids:
+                if vid not in buckets:
+                    buckets[vid] = []
+            return buckets
+
         result = allocation_service.allocate(
             plan=middle_tasks,
             vehicles=vehicle_snapshots,
@@ -199,22 +224,23 @@ class MCEService:
         )
 
         buckets: Dict[str, List[Dict[str, Any]]] = {}
-        for vid in vehicle_ids:
+        for vid_idx, vid in enumerate(vehicle_ids):
             assigned = result["assignments"].get(vid, [])
             if not assigned:
                 buckets[vid] = []
                 continue
-            # Prepend takeoff, append land
+            # Prepend takeoff, append land. Unique order_index per
+            # vehicle so _ensure_task_row does not confuse vehicles.
             takeoff_task = {
                 "id": f"auto-takeoff-{vid}",
-                "order_index": -1,
+                "order_index": -(vid_idx + 1),
                 "task_type": "takeoff",
                 "parameters": {"altitude": cruise_alt},
                 "depends_on": [],
             }
             land_task = {
                 "id": f"auto-land-{vid}",
-                "order_index": 9999,
+                "order_index": 10000 + vid_idx,
                 "task_type": "land",
                 "parameters": {},
                 "depends_on": [],
@@ -222,6 +248,143 @@ class MCEService:
             buckets[vid] = [takeoff_task] + sorted(assigned, key=lambda t: t.get("order_index", 0)) + [land_task]
 
         return buckets
+
+    def _bundle_tasks_by_xy(self, tasks: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
+        """Group tasks by (x, y), preserving plan order.
+
+        Tasks without x/y in their parameters (e.g. hover) attach to the
+        bundle in progress — they occur at the same physical position as
+        the task before them.
+        """
+        bundles: List[List[Dict[str, Any]]] = []
+        current: List[Dict[str, Any]] = []
+        current_xy = None
+        for task in tasks:
+            params = task.get("parameters", {}) or {}
+            x = params.get("x")
+            y = params.get("y")
+            xy = (x, y) if x is not None and y is not None else None
+
+            if xy is None:
+                if current:
+                    current.append(task)
+                else:
+                    bundles.append([task])
+                continue
+
+            if current_xy is None or xy == current_xy:
+                current.append(task)
+                current_xy = xy
+            else:
+                if current:
+                    bundles.append(current)
+                current = [task]
+                current_xy = xy
+
+        if current:
+            bundles.append(current)
+        return bundles
+
+    def _split_grid_contiguous(self, middle_tasks: List[Dict[str, Any]],
+                               vehicle_snapshots: List[Dict[str, Any]],
+                               cruise_alt: float) -> Dict[str, List[Dict[str, Any]]]:
+        """Split grid mission tasks into N contiguous spatial groups.
+
+        Bundles tasks by (x, y), then distributes bundles sequentially
+        across vehicles so each vehicle flies a contiguous block of the
+        grid. Each grid point's tasks stay on one vehicle.
+
+        The RTL navigate (last item, targeting (0, 0)) is attached only
+        to the last non-empty vehicle to avoid a home-approach conflict.
+        """
+        if not middle_tasks:
+            return {s["id"]: [] for s in vehicle_snapshots}
+
+        # Detect and strip the RTL navigate (last item, target = 0,0)
+        rtl_task: Optional[Dict[str, Any]] = None
+        grid_tasks = list(middle_tasks)
+        if grid_tasks:
+            last = grid_tasks[-1]
+            lp = last.get("parameters", {}) or {}
+            if (last.get("task_type") == "navigate"
+                    and lp.get("x") == 0 and lp.get("y") == 0):
+                rtl_task = grid_tasks.pop()
+
+        bundles = self._bundle_tasks_by_xy(grid_tasks)
+        if not bundles:
+            return {s["id"]: [] for s in vehicle_snapshots}
+
+        # Dedupe by (x, y). Patrol with loops>1 produces the same
+        # waypoint twice; waypoint_list can too if the operator lists a
+        # point twice. Distributing duplicates across vehicles would put
+        # two vehicles at the same (x,y) at overlapping times, which the
+        # deconfliction engine correctly flags. Collapsing to one bundle
+        # per distinct position makes multi-vehicle execution safe.
+        seen_positions = set()
+        deduped_bundles = []
+        duplicates_dropped = 0
+        for bundle in bundles:
+            p0 = bundle[0].get("parameters", {}) or {}
+            pos = (p0.get("x"), p0.get("y"))
+            if pos in seen_positions:
+                duplicates_dropped += 1
+                continue
+            seen_positions.add(pos)
+            deduped_bundles.append(bundle)
+
+        if duplicates_dropped:
+            print(
+                f"[MCE] grid split: dropped {duplicates_dropped} duplicate "
+                f"position bundle(s) (loops>1 in multi-vehicle mode; each "
+                f"waypoint flown once)",
+                flush=True,
+            )
+
+        bundles = deduped_bundles
+
+        n = len(vehicle_snapshots)
+        buckets: Dict[str, List[Dict[str, Any]]] = {s["id"]: [] for s in vehicle_snapshots}
+        for i, bundle in enumerate(bundles):
+            vid_idx = (i * n) // len(bundles)
+            if vid_idx >= n:
+                vid_idx = n - 1
+            buckets[vehicle_snapshots[vid_idx]["id"]].extend(bundle)
+
+        non_empty = [s["id"] for s in vehicle_snapshots if buckets[s["id"]]]
+        last_vid = non_empty[-1] if non_empty else None
+
+        result: Dict[str, List[Dict[str, Any]]] = {}
+        for vid_idx, s in enumerate(vehicle_snapshots):
+            vid = s["id"]
+            assigned = buckets.get(vid, [])
+            if not assigned:
+                result[vid] = []
+                continue
+            takeoff = {
+                "id": f"auto-takeoff-{vid}",
+                "order_index": -(vid_idx + 1),
+                "task_type": "takeoff",
+                "parameters": {"altitude": cruise_alt},
+                "depends_on": [],
+            }
+            land = {
+                "id": f"auto-land-{vid}",
+                "order_index": 10000 + vid_idx,
+                "task_type": "land",
+                "parameters": {},
+                "depends_on": [],
+            }
+            plan = [takeoff] + assigned
+            if vid == last_vid and rtl_task is not None:
+                plan.append(rtl_task)
+            plan.append(land)
+            result[vid] = plan
+
+        print(f"[DEBUG grid_split] produced {len(result)} buckets", flush=True)
+        for _vid, _tasks in result.items():
+            print(f"  {_vid}: {len(_tasks)} tasks", flush=True)
+        return result
+
 
     # ------------------------------------------------------------------
     # Main mission loop
