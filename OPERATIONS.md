@@ -54,6 +54,17 @@ Wait for:
     VITE vX.X.X  ready in XXX ms
     ➜  Local:   http://localhost:5173/
 
+### Single-worker requirement
+
+Run exactly **one** backend worker. The MCE keeps mission leases, the
+pause/abort flags, the running-mission registry and the fleet registry in
+process memory. Starting uvicorn with `--workers N` (N > 1) would let two
+workers lease the same airframe, split WebSocket subscribers across
+processes, and make pause/abort reach only the worker that received the
+request. Scale vertically, or introduce a shared lease/broker before
+changing this. `run_backend.sh`, the systemd unit and both deployment
+compose files all start a single worker.
+
 ### Browser
 
 Open http://localhost:5173

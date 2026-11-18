@@ -282,7 +282,7 @@ zuko_intel/
 │   ├── vite.config.ts           # Proxy to backend on :8001
 │   └── package.json
 │
-├── tests/                       # pytest suite — 588 tests
+├── tests/                       # pytest suite — 695 tests
 ├── alembic/                     # Database migrations
 ├── scripts/                     # create_admin, migrate, verify_audit_chain,
 │                                #   train_drone_detector
@@ -477,7 +477,8 @@ source venv312/bin/activate
 pytest
 ```
 
-Expected: **617 collected**, with 612–613 passing and 4–5 skipped.
+Expected: **695 collected**, with 690 passing and 5 skipped. The two
+slow YOLO tests run by default; `pytest -m "not slow"` runs 688.
 
 The suite runs against a throwaway SQLite file at `/tmp/zuko_test.db`, so no
 PostgreSQL or Docker is needed to run it. The skipped tests are environment
@@ -559,7 +560,7 @@ ZukoIntel treats governance as the primary layer, not a bolt-on.
 
 **Software-only additions completed:**
 - CLI + WebSocket + all four mission types verified end-to-end
-- Automated test suite (588 tests)
+- Automated test suite (695 tests)
 - Security hardening (rate limiting, input validation, audit query)
 - Multi-vehicle mission executor
 - Operator dashboard with live map
@@ -570,7 +571,7 @@ ZukoIntel treats governance as the primary layer, not a bolt-on.
 ## Status
 
 The software platform is **functional and tested end-to-end** on a simulated
-vehicle (582 passing tests). Robotics and hardware stages are deferred until
+vehicle (690 passing tests). Robotics and hardware stages are deferred until
 access to appropriate compute and physical hardware is available.
 
 **Scope.** ZukoIntel is a governance and mission-management layer — not a

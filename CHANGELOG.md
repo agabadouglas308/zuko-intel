@@ -3,6 +3,51 @@
 All notable changes to ZukoIntel are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.33.0] — Operational correctness fixes
+
+### Fixed
+
+- **Dev API proxy.** `frontend/vite.config.ts` (the config used by
+  `npm run dev`) and the root mirror `vite.config.ts` now proxy every
+  backend route prefix. Previously `/perception`, `/policy`, `/fleet`,
+  `/tracks`, `/decision-audit`, `/reactive`, `/i18n`, `/nations`,
+  `/compliance`, `/system`, `/reaction-policy`, `/effector`, `/tool` and
+  `/admin` fell through to the SPA fallback under `npm run dev`.
+- **Production API proxy.** `deploy/nginx.conf` and
+  `deploy/nginx-baremetal.conf` now route `/policy` and `/effector`.
+  Policy pages previously received `index.html` in the deployed stack.
+- **Health probe.** `/health` runs `SELECT 1` instead of testing whether
+  a Session object exists. It returns 503 with `status: "degraded"` and
+  `database: "disconnected"` when PostgreSQL is unreachable, without
+  leaking connection details.
+- **Multi-vehicle gate.** Mission creation and the approval/execution
+  PCS gate now check every assigned vehicle for failed state and the
+  vehicle battery floor, not just the first airframe.
+- **Reversible baseline migration.** The baseline downgrade now drops
+  the PostgreSQL ENUM types it created. Previously
+  `alembic downgrade base && alembic upgrade head` failed with
+  `type "approvalstatus" already exists`.
+- **Clean-install script exit status.** `scripts/verify_clean_install.sh`
+  ended with `[[ ... ]] && echo ...`, which returned 1 on success under
+  `set -e`. It now exits 0 and the full production-settings mission
+  verification passes end to end.
+
+### Added
+
+- `tests/test_route_proxy_coverage.py` derives API prefixes from the
+  routers and fails if Vite or either nginx config is missing one.
+- `tests/test_health.py` pins connected and degraded health behaviour.
+- `tests/test_vehicle_assignment_gate.py` covers secondary-vehicle
+  battery, failed-state and unknown-vehicle rejection.
+- CI now migrates a real PostgreSQL 16 database from zero to head,
+  compares the migrated schema with the SQLAlchemy models, and proves the
+  migrations are reversible (`downgrade base` → `upgrade head`).
+
+### Documentation
+
+- Test counts, token lifetime statements and version references now
+  match the code.
+
 ## [0.32.0] — Real Perception Models
 
 ### Added

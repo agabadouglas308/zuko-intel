@@ -160,16 +160,77 @@ def _pcs_blocking(result: Dict[str, Any]) -> List[str]:
     ]
 
 
+def _assigned_vehicle_telemetry(vehicle_id: str) -> Dict[str, Any]:
+    """
+    Load and gate one assigned vehicle.
+
+    Every vehicle in a multi-vehicle mission is checked, not only the
+    first: a failed or low-battery wingman must not be accepted just
+    because the primary airframe is healthy.
+    """
+    vehicle = simulation_manager.get_vehicle(vehicle_id)
+    if vehicle is None:
+        raise HTTPException(404, f"Vehicle {vehicle_id} not found")
+
+    if getattr(vehicle, "status", None) == "failed":
+        raise HTTPException(
+            422,
+            detail={
+                "message": "Vehicle is in a failed state and cannot accept a mission",
+                "vehicle_id": vehicle_id,
+                "hint": "Reset the vehicle on the Vehicles page before assigning it.",
+            },
+        )
+
+    try:
+        telemetry = vehicle.telemetry()
+    except Exception as e:
+        raise HTTPException(
+            422,
+            detail={
+                "message": f"Telemetry unavailable for vehicle {vehicle_id}: {e}",
+                "vehicle_id": vehicle_id,
+                "violations": [],
+            },
+        )
+
+    current_battery = float(telemetry.get("battery", 100.0))
+    vehicle_min = float(settings.VEHICLE_MIN_BATTERY_PCT)
+    if current_battery < vehicle_min:
+        raise HTTPException(
+            422,
+            detail={
+                "message": "Vehicle battery too low to accept a mission",
+                "vehicle_id": vehicle_id,
+                "current_battery_pct": round(current_battery, 1),
+                "required_minimum_pct": vehicle_min,
+                "hint": (
+                    f"Charge or swap the vehicle before creating a mission. "
+                    f"Current: {current_battery:.1f}%, required: {vehicle_min:.1f}%. "
+                    f"The vehicle minimum exists so any accepted mission has "
+                    f"enough margin for unexpected conditions."
+                ),
+            },
+        )
+    return telemetry
+
+
 def _pcs_gate(mission: Mission, allow_override: bool = True) -> None:
     """Re-run the PCS and refuse the transition on blocking violations."""
     from src.capability.profile import CapabilityProfile
 
-    vid = (mission.assigned_vehicles or [None])[0]
+    vehicle_ids = mission.assigned_vehicles or []
+    vid = vehicle_ids[0] if vehicle_ids else None
     vehicle = simulation_manager.get_vehicle(vid) if vid else None
     if vehicle is None:
         raise HTTPException(
             422, detail={"message": f"Vehicle {vid} is not available", "violations": []}
         )
+
+    # Gate every assigned vehicle; the PCS itself runs against the
+    # primary airframe's telemetry and capability profile.
+    for assigned_vid in vehicle_ids:
+        _assigned_vehicle_telemetry(assigned_vid)
 
     profile = None
     try:
@@ -234,14 +295,13 @@ async def create_mission(
             raise HTTPException(400, "No simulation vehicles available")
         vehicle_ids = [available[0]]
 
-    # Validate all vehicles exist
+    # Validate every assigned vehicle and apply the defence-grade battery
+    # gate to each one (not just the primary airframe).
     primary_telemetry = None
     for vid in vehicle_ids:
-        v = simulation_manager.get_vehicle(vid)
-        if not v:
-            raise HTTPException(404, f"Vehicle {vid} not found")
+        telemetry_for_vehicle = _assigned_vehicle_telemetry(vid)
         if primary_telemetry is None:
-            primary_telemetry = v.telemetry()
+            primary_telemetry = telemetry_for_vehicle
 
     telemetry = primary_telemetry
 
@@ -265,31 +325,10 @@ async def create_mission(
     except Exception:
         capability_profile = None
 
-    # --- Vehicle-level battery gate (defence-grade minimum) ---
-    # Below VEHICLE_MIN_BATTERY_PCT, the vehicle is not accepted for ANY
-    # mission. Rationale is in backend/config.py; the short version is that
-    # below 40% there is not enough margin left to absorb one unexpected
-    # event (wind gust, comms loss, mission change) before it becomes an
-    # emergency. The operator should recharge or swap the vehicle instead.
+    # The per-vehicle battery gate already ran in step 3. Only attach the
+    # capacity so the PCS can compute the mission energy budget here.
     if capability_profile is not None:
         constraints["battery_capacity_wh"] = capability_profile.battery_capacity_wh
-    current_battery = float(telemetry.get("battery", 100.0))
-    vehicle_min = float(settings.VEHICLE_MIN_BATTERY_PCT)
-    if current_battery < vehicle_min:
-        raise HTTPException(
-            422,
-            detail={
-                "message": "Vehicle battery too low to accept a mission",
-                "current_battery_pct": round(current_battery, 1),
-                "required_minimum_pct": vehicle_min,
-                "hint": (
-                    f"Charge or swap the vehicle before creating a mission. "
-                    f"Current: {current_battery:.1f}%, required: {vehicle_min:.1f}%. "
-                    f"The vehicle minimum exists so any accepted mission has "
-                    f"enough margin for unexpected conditions."
-                ),
-            },
-        )
 
     # Attach current weather so the PCS can enforce wind/visibility limits
     try:

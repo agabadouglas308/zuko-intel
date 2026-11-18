@@ -8,7 +8,9 @@ Bearer token in the Authorization header:
 
     Authorization: Bearer <jwt>
 
-Tokens are obtained from /auth/login and expire after 30 minutes.
+Tokens are obtained from /auth/login. The default lifetime is 480
+minutes (8 hours); set ACCESS_TOKEN_EXPIRE_MINUTES (30 is recommended
+for production deployments).
 
 ---
 

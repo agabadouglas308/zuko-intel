@@ -88,3 +88,71 @@ jobs:
       - name: Production build
         working-directory: frontend
         run: npm run build
+
+  postgres-migrations:
+    name: Postgres migrations (Python 3.12)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: zuko
+          POSTGRES_PASSWORD: zuko
+          POSTGRES_DB: zuko_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U zuko -d zuko_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg2://zuko:zuko@localhost:5432/zuko_ci
+      SECRET_KEY: ci-test-secret-do-not-use-in-production
+      DEBUG: "true"
+      SKIP_SCHEMA_CHECK: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install migration dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install sqlalchemy alembic psycopg2-binary python-dotenv
+
+      - name: Upgrade from an empty database
+        run: alembic upgrade head
+
+      - name: Verify migrated schema matches the models
+        run: |
+          python - <<'PY'
+          from sqlalchemy import create_engine, inspect
+          from backend.config import settings
+          from backend import models  # noqa: F401 - registers all tables
+          from backend.database import Base
+
+          engine = create_engine(settings.DATABASE_URL)
+          actual = set(inspect(engine).get_table_names()) - {"alembic_version"}
+          expected = set(Base.metadata.tables)
+
+          missing = expected - actual
+          extra = actual - expected
+          print(f"expected tables: {len(expected)}, migrated tables: {len(actual)}")
+          if missing:
+              raise SystemExit(f"missing tables after migration: {sorted(missing)}")
+          if extra:
+              raise SystemExit(f"unexpected tables after migration: {sorted(extra)}")
+          PY
+
+      - name: Prove migrations are reversible
+        run: |
+          alembic downgrade base
+          alembic upgrade head

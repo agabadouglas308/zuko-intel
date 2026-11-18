@@ -488,3 +488,17 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_approval_requests_id'), table_name='approval_requests')
     op.drop_table('approval_requests')
     # ### end Alembic commands ###
+
+    # The baseline created PostgreSQL ENUM types implicitly via
+    # sa.Enum(...). Dropping their tables does not drop the types, so a
+    # downgrade -> upgrade cycle fails with "type already exists".
+    # Drop them explicitly to keep migrations reversible.
+    for enum_name in (
+        "taskstate",
+        "missionstatus",
+        "missiontype",
+        "missionstate",
+        "approvalstatus",
+    ):
+        if op.get_bind().dialect.name == "postgresql":
+            op.execute(f"DROP TYPE IF EXISTS {enum_name}")

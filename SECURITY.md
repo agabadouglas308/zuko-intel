@@ -75,7 +75,8 @@ The security model must protect:
 
 ### Session Tokens (JWT)
 - Algorithm: HS256 (configurable).
-- Expiry: 30 minutes by default (ACCESS_TOKEN_EXPIRE_MINUTES).
+- Expiry: 480 minutes (8 hours) by default, configurable with
+  ACCESS_TOKEN_EXPIRE_MINUTES. 30 minutes is recommended in production.
 - Subject claim: the username.
 - Role claim: the user's role, used for RBAC checks.
 

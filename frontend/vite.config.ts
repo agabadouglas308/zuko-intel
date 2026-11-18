@@ -27,6 +27,8 @@ const API_PREFIXES = [
   'system',
   'nations',
   'i18n',
+  'policy',
+  'effector',
   'admin',
 ]
 

@@ -304,7 +304,7 @@ below); they run against the simulator until hardware is available.
         pages/           Dashboard, Missions, MissionDetail,
                          MissionNew, MissionDebrief, Vehicles, Login
 
-    tests/               pytest suite (588 tests)
+    tests/               pytest suite (695 tests)
     alembic/             Database migrations
     scripts/             migrate, new_migration, downgrade
     docs/                Screenshots and demo assets

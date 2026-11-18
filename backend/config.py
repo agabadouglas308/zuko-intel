@@ -23,7 +23,7 @@ class Settings:
     ALGORITHM: str = os.getenv("ALGORITHM", "HS256")
     ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "480"))
     APP_NAME: str = os.getenv("APP_NAME", "ZukoIntel")
-    APP_VERSION: str = os.getenv("APP_VERSION", "0.32.0")
+    APP_VERSION: str = os.getenv("APP_VERSION", "0.33.0")
     DEBUG: bool = os.getenv("DEBUG", "false").lower() == "true"
     SANDBOX_ENABLED: bool = os.getenv("SANDBOX_ENABLED", "false").lower() in ("1", "true", "yes")
 

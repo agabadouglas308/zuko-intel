@@ -230,4 +230,7 @@ PY
 
 step "Result"
 echo "clean install verified (database ${CLEAN_DB}, port ${APP_PORT})"
-[[ "$KEEP_DB" == "1" ]] && echo "database kept (KEEP_DB=1)"
+if [[ "$KEEP_DB" == "1" ]]; then
+  echo "database kept (KEEP_DB=1)"
+fi
+exit 0
