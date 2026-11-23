@@ -1,4 +1,4 @@
-casadi==3.8.0
-numpy==2.5.3
+casadi==3.8.2
+numpy==2.5.5
 pyhop==0.0.6
-python-dotenv==1.2.3
+python-dotenv==1.2.4
